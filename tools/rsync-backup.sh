@@ -278,7 +278,7 @@ check_target_sanity() {
   # under sudo, HOME is root's.
   local -a homes=("${HOME:-}")
   while IFS=: read -r _ _ uid _ _ home _ || [ -n "$uid" ]; do
-    [ "$uid" -gt 0 ] && [ "$uid" -lt 1000 ] || homes+=("$home")
+    [[ $uid =~ ^[1-9][0-9]{0,2}$ ]] || homes+=("$home") # not a system user's
   done < /etc/passwd
   for home in "${homes[@]}"; do
     [ -n "$home" ] || continue
@@ -559,8 +559,9 @@ main() {
     # A target that ignores case has one entry for `music` and `Music`. Also when
     # the other is missing now: this would overwrite its backup.
     for other in "${expected[@]}"; do
-      if [ "$other" != "$base" ] && [ "$dest" -ef "$resolved_target/$other" ]; then
+      if [ "$other" != "$base" ] && [ ! -L "$resolved_target/$other" ] && [ "$dest" -ef "$resolved_target/$other" ]; then
         warn "$base: the target has one entry for this name and $other; refusing."
+        warn "$base: it ignores case, or the two are hard links of one file."
         worst=1
         continue 2
       fi

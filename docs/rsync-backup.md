@@ -37,8 +37,8 @@ the target already has some. Deliberate emptying is one flag away and loud.
 - **An exclusion that matches everything** (`*`, `/**`, `***`, `./`), or that rsync takes for a filter
   rule (`- *`, `!`). An excluded path is deleted from the backup too, so it would empty it. A class
   that matches nearly everything, such as `[!x]*`, is not recognised: try it with `--dry-run`.
-- **Two sources whose names the target takes for one**, as FAT does `music` and `Music`: both, and also
-  when one of them is missing.
+- **Two sources whose names the target takes for one**, as FAT does `music` and `Music`: the second, and
+  from the next run on both, also when one of them is missing.
 - **An entry of the target that is a symlink.** rsync follows it, and would delete where it leads.
 
 Sources are resolved first. rsync copies a link to a file as a link, which backs up nothing, and takes
