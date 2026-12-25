@@ -157,11 +157,9 @@ add_path() {
 add_exclude() {
   local pattern=$1
   [ -n "$pattern" ] || die "--exclude was given an empty value"
-  case "$pattern" in
-    '*' | '**' | '/' | '/*' | '/**' | '.' | './*' | '**/*')
-      die "--exclude '$pattern' matches everything; with deletion enabled that empties the backup for that path"
-      ;;
-  esac
+  if [[ $pattern =~ ^(\.?/)*\.?$ || $pattern =~ ^(\.?/|\*\*+/)*[*?]*\*[*?]*$ ]]; then
+    die "--exclude '$pattern' matches everything; with deletion enabled that empties the backup for that path"
+  fi
   EXCLUDES+=("$pattern")
 }
 
@@ -261,10 +259,15 @@ parse_args() {
 # Checked against the resolved path rather than the string: "$HOME/../$USER" is
 # $HOME however it is spelled.
 check_target_sanity() {
-  local resolved_target=$1 src resolved_src
+  local resolved_target=$1 src resolved_src home
   [ "$resolved_target" != "/" ] || die "refusing to back up into /"
-  [ -z "${HOME:-}" ] || [ "$resolved_target" != "$HOME" ] ||
-    die "refusing to back up into \$HOME itself"
+  if [ -n "${HOME:-}" ]; then
+    home=$(readlink -m -- "$HOME")
+    # Or into what holds it, where --prune would remove it.
+    case "$home/" in
+      "$resolved_target"/*) die "refusing to back up into \$HOME itself, or a directory that holds it" ;;
+    esac
+  fi
 
   for src in "${PATHS[@]}"; do
     resolved_src=$(readlink -m -- "$src")
@@ -506,7 +509,7 @@ main() {
   # Expected names come from the configured list, not from what synced:
   # otherwise --prune would delete the backup of a source that is temporarily
   # absent, precisely when the original is unreachable.
-  local src base dest rc
+  local src base dest rc from
   local synced=0
 
   local -a expected=()
@@ -522,6 +525,16 @@ main() {
     fi
     base=$(pair_name "$src")
     dest="$resolved_target/$base"
+    # Resolved: rsync would copy a link to a file as a link, and take a relative
+    # path with a colon for another machine.
+    from=$(readlink -m -- "$src")
+
+    # rsync follows it, and would delete where it leads, outside the target.
+    if [ -L "$dest" ]; then
+      warn "$base: the target entry is a symlink; refusing to write through it."
+      worst=1
+      continue
+    fi
 
     if [ -d "$src" ] && [ "$allow_empty" -eq 0 ] &&
       dir_is_empty "$src" && [ -d "$dest" ] && ! dir_is_empty "$dest"; then
@@ -555,11 +568,11 @@ main() {
       # Trailing slashes on both sides: contents of src become contents of dest.
       # Without the source slash rsync would create dest/base.
       note "sync  $src/  ->  $dest/"
-      rsync "${rsync_flags[@]}" ${pair_flags[@]+"${pair_flags[@]}"} -- "$src/" "$dest/" || rc=$?
+      rsync "${rsync_flags[@]}" ${pair_flags[@]+"${pair_flags[@]}"} -- "$from/" "$dest/" || rc=$?
     else
       # --delete has nothing to act on for a single file.
       note "copy  $src  ->  $dest"
-      rsync "${rsync_flags[@]}" -- "$src" "$dest" || rc=$?
+      rsync "${rsync_flags[@]}" -- "$from" "$dest" || rc=$?
     fi
 
     # Pairs transferred, not pairs reached: a run in which every pair was

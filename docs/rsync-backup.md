@@ -29,6 +29,17 @@ quiet, and it is one pair among several, so the nothing-synced check does too.
 The rule is narrow: refuse only when the source has no entries at all **and**
 the target already has some. Deliberate emptying is one flag away and loud.
 
+## What else it refuses
+
+- **`$HOME` as the target, or a directory that holds it**, however it is spelled: `--prune` would
+  remove what matches no source.
+- **An exclusion that matches everything** (`*`, `/**`, `***`, `./`). An excluded path is deleted from
+  the backup too, so it would empty it.
+- **An entry of the target that is a symlink.** rsync follows it, and would delete where it leads.
+
+Sources are resolved first. rsync copies a link to a file as a link, which backs up nothing, and takes
+a relative `a: b` for a path on the machine `a`.
+
 ## How it calls rsync
 
 Three further decisions worth knowing: **`--delete-delay`**, because rsync

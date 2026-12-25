@@ -28,7 +28,8 @@ in
     "unrar-files"
     "untar-files"
   ]);
-  rsync-backup = installed [ "rsync-backup" ];
+  # and what the script itself needs, for the case that stubs rsync
+  rsync-backup = with' tools.rsync-backup.runtimeInputs (installed [ "rsync-backup" ]);
   sax = with' [
     pkgs.ffmpeg-full
     pkgs.zip
