@@ -31,10 +31,13 @@ the target already has some. Deliberate emptying is one flag away and loud.
 
 ## What else it refuses
 
-- **`$HOME` as the target, or a directory that holds it**, however it is spelled: `--prune` would
-  remove what matches no source.
-- **An exclusion that matches everything** (`*`, `/**`, `***`, `./`). An excluded path is deleted from
-  the backup too, so it would empty it.
+- **A home directory as the target, or one that holds it**, however it is spelled: `--prune` would
+  remove what matches no source. `$HOME`'s, and those of `/etc/passwd`: under `sudo`, `$HOME` is
+  root's.
+- **An exclusion that matches everything** (`*`, `/**`, `***`, `./`), or that rsync takes for a filter
+  rule (`- *`, `!`). An excluded path is deleted from the backup too, so it would empty it. A class
+  that matches nearly everything, such as `[!x]*`, is not recognised: try it with `--dry-run`.
+- **Two sources whose names the target takes for one**, as FAT does `music` and `Music`.
 - **An entry of the target that is a symlink.** rsync follows it, and would delete where it leads.
 
 Sources are resolved first. rsync copies a link to a file as a link, which backs up nothing, and takes

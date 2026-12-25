@@ -146,6 +146,8 @@ die() {
 add_path() {
   local mode=$1 flag=$2 value=$3
   [ -n "$value" ] || die "$flag was given an empty value"
+  # $(...) drops it, and the backup would be another directory's.
+  [[ $value != *$'\n' ]] || die "$flag: a name that ends in a newline is not supported"
   case "$mode" in
     base) BASE_PATHS+=("$value") ;;
     extra) EXTRA_PATHS+=("$value") ;;
@@ -159,6 +161,10 @@ add_exclude() {
   [ -n "$pattern" ] || die "--exclude was given an empty value"
   if [[ $pattern =~ ^(\.?/)*\.?$ || $pattern =~ ^(\.?/|\*\*+/)*[*?]*\*[*?]*$ ]]; then
     die "--exclude '$pattern' matches everything; with deletion enabled that empties the backup for that path"
+  fi
+  # rsync still reads its old prefixes here: `- *` is `*`, and `!` clears the list.
+  if [[ $pattern == [-+]\ * || $pattern == '!' ]]; then
+    die "--exclude '$pattern' is a filter rule to rsync, not a pattern"
   fi
   EXCLUDES+=("$pattern")
 }
@@ -259,15 +265,20 @@ parse_args() {
 # Checked against the resolved path rather than the string: "$HOME/../$USER" is
 # $HOME however it is spelled.
 check_target_sanity() {
-  local resolved_target=$1 src resolved_src home
+  local resolved_target=$1 src resolved_src home uid
   [ "$resolved_target" != "/" ] || die "refusing to back up into /"
-  if [ -n "${HOME:-}" ]; then
-    home=$(readlink -m -- "$HOME")
-    # Or into what holds it, where --prune would remove it.
+  # A home, or what holds one, where --prune would remove it. The users' too:
+  # under sudo, HOME is root's.
+  while IFS=: read -r _ _ uid _ _ home _; do
+    if [ -z "$home" ] || { [ "$uid" -gt 0 ] && [ "$uid" -lt 1000 ]; }; then continue; fi
+    home=$(readlink -m -- "$home")
     case "$home/" in
-      "$resolved_target"/*) die "refusing to back up into \$HOME itself, or a directory that holds it" ;;
+      "$resolved_target"/*) die "refusing to back up into a home directory, or one that holds it: $home" ;;
     esac
-  fi
+  done < <(
+    printf '::0:::%s:\n' "${HOME:-}"
+    cat /etc/passwd
+  )
 
   for src in "${PATHS[@]}"; do
     resolved_src=$(readlink -m -- "$src")
@@ -509,11 +520,12 @@ main() {
   # Expected names come from the configured list, not from what synced:
   # otherwise --prune would delete the backup of a source that is temporarily
   # absent, precisely when the original is unreachable.
-  local src base dest rc from
+  local src base dest rc from other
   local synced=0
 
   local -a expected=()
   for src in "${PATHS[@]}"; do expected+=("$(pair_name "$src")"); done
+  local -a done_dests=()
 
   for src in "${PATHS[@]}"; do
     if [ "$interrupted" -eq 1 ]; then
@@ -535,6 +547,15 @@ main() {
       worst=1
       continue
     fi
+
+    # A target that ignores case has one entry for `music` and `Music`.
+    for other in ${done_dests[@]+"${done_dests[@]}"}; do
+      if [ "$dest" -ef "$other" ]; then
+        warn "$base: the target takes this name for $(basename -- "$other"), which was just backed up; refusing."
+        worst=1
+        continue 2
+      fi
+    done
 
     if [ -d "$src" ] && [ "$allow_empty" -eq 0 ] &&
       dir_is_empty "$src" && [ -d "$dest" ] && ! dir_is_empty "$dest"; then
@@ -579,7 +600,10 @@ main() {
     # refused must not prune. Exit 24 counts: files vanished mid-copy, the rest
     # transferred.
     case "$rc" in
-      0 | 24) synced=$((synced + 1)) ;;
+      0 | 24)
+        synced=$((synced + 1))
+        done_dests+=("$dest")
+        ;;
     esac
 
     case "$rc" in
@@ -643,7 +667,8 @@ report_extraneous() {
     base=$(basename -- "$entry")
     match=0
     for src in ${sources[@]+"${sources[@]}"}; do
-      [ "$src" = "$base" ] && {
+      # -ef: on a target that ignores case, `Music` is the backup of `music`.
+      { [ "$src" = "$base" ] || [ "$dir/$src" -ef "$entry" ]; } && {
         match=1
         break
       }

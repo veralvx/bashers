@@ -73,18 +73,22 @@ check "the target is a source" unchanged "also a source" 2 -t A -p A
 check "/ as the target" unchanged "back up into /" 2 -t / -p A
 check "/ as a source" unchanged "the whole of /" 2 -t bk -p /
 check "a forgotten value" unchanged "looks like another option" 2 -t --prune -p A
-# shellcheck disable=SC2016  # the message names $HOME
-home='$HOME'
+home='home directory'
 check "the home directory" unchanged "$home" 2 --prune -t home -p A
 ln -s home link
 HOME=$PWD/link check "however it is reached" unchanged "$home" 2 --prune -t link -p A
 HOME=$PWD/home/ check "however it is written" unchanged "$home" 2 --prune -t home -p A
 mkdir -p up/me
 HOME=$PWD/up/me check "or what holds it" unchanged "$home" 2 --prune -t up -p A
+# Without HOME, or as root, the user's is still known.
+user_home=$(awk -F: -v uid="$(id -u)" '$3 == uid { print $6 }' /etc/passwd)
+if [ -d "$user_home" ]; then
+  HOME='' check "one that HOME does not name" unchanged "$home" 2 -n -t "$user_home" -p "$BASH"
+fi
 
 fresh
-for all in '*' '**' / '/*' '**/*' . './*' '***' '?*' '*?' '/**/*' '//'; do
-  check "--exclude $all is refused" unchanged "matches everything" 2 --exclude "$all" -t bk -p A
+for all in '*' '**' / '/*' '**/*' . './*' '***' '?*' '*?' '/**/*' '//' '- *' '+ x' '!'; do
+  check "--exclude=$all is refused" unchanged "exclude" 2 "--exclude=$all" -t bk -p A
 done
 for some in '*.o' '.*' '*/' '*/*' 'sub/*' '?' 'a*'; do
   check "--exclude $some is not" exits 0 rsync-backup -n --exclude "$some" -t bk -p A
@@ -106,7 +110,19 @@ check "in a file's name or a directory's" test -f 'bk/a: b' -a -f 'bk/c: d/f'
 mkdir elsewhere && echo k > elsewhere/k && rm -r bk/A && ln -s ../elsewhere bk/A
 check "an entry of the target that is a link is refused" unchanged "is a symlink" 1 -t bk -p A
 rm bk/A && mkdir bk/A f && echo x > f/A
+ln -s ../elsewhere/k bk/k
+check "or to a file" unchanged "is a symlink" 1 -t bk -p elsewhere/k
 check "a file is not put into a directory" unchanged "source is a file" 1 -t bk -p f/A
+
+# As on a target that ignores case: two names, one entry.
+fresh
+cp -p B/b notes && cp -p notes bk/notes && ln bk/notes bk/Notes
+check "an entry under two names" exits 0 rsync-backup --prune -t bk -p notes
+check "is not pruned" test -f bk/notes -a -f bk/Notes
+mkdir -p C && cp -p notes C/Notes
+check "nor is it two backups" exits 1 rsync-backup -t bk -p notes -p C/Notes
+mkdir $'A\n' && echo other > $'A\n/a'
+check "a name that ends in a newline is refused" unchanged "newline" 2 -t bk -p $'A\n'
 
 fresh
 exec 8< bk
