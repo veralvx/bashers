@@ -101,6 +101,15 @@ flash_() {
   AT_PROMPT="mount ${d}1 /srv/data" run 'yes\n' flash -i "$img" -d $d
   umount /srv/data || true # a tool that went on has done it
   check "mounted while it asks -> refused" 'refused "Refusing to auto-unmount" && ! cmp -s -n 1048576 "$W/image.iso" '$d
+  cp "$img" "$W/growing.iso"
+  before $d
+  AT_PROMPT="printf more >> $W/growing.iso" run 'yes\n' flash -i "$W/growing.iso" -d $d
+  check "the image grows while it asks -> refused" 'refused "changed while the question waited" && same '$d
+  cp "$img" "$W/growing.iso"
+  WAIT_FOR="Deleting residual" DURING="sleep 2; printf more >> $W/growing.iso" \
+    run 'yes\n' flash -i "$W/growing.iso" -d $d --throttle 4M
+  check "or while it is written -> no success" 'refused "changed while it was written" && ! says SUCCESS'
+  stick $d
   mkswap -q ${d}2 && swapon ${d}2
   before $d
   run 'yes\n' flash -i "$img" -d $d
@@ -162,6 +171,17 @@ persist_() {
   AT_PROMPT="mount ${d}1 /srv/data" run 'yes\n' persist --dev $d
   umount /srv/data || true # a tool that went on has done it
   check "mounted while it asks -> refused" "refused 'Refusing to auto-unmount' && [ ! -e ${d}2 ]"
+
+  # A btrfs of two disks: findmnt names the first alone.
+  image
+  wipefs -qaf /dev/vdb
+  mkfs.btrfs -q -f /dev/vdb ${d}1
+  probed /dev/vdb ${d}1
+  mount /dev/vdb /srv/data
+  before $d
+  run 'yes\n' persist --dev $d
+  check "in use by a btrfs of several disks -> refused" "refused 'as busy' && [ ! -e ${d}2 ] && same $d"
+  umount /srv/data
 }
 
 flash_

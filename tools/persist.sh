@@ -41,7 +41,7 @@ trap 'trap - INT; kill -s INT $$' INT
 trap 'trap - TERM; kill -s TERM $$' TERM
 
 # --- DEPENDENCY CHECK ---
-for cmd in sfdisk lsblk mkfs.ext4 partprobe udevadm wipefs mount umount sort realpath grep head mktemp swapon swapoff findmnt mountpoint chown chmod sync; do
+for cmd in sfdisk lsblk mkfs.ext4 partprobe blockdev udevadm wipefs mount umount sort realpath grep head mktemp swapon swapoff findmnt mountpoint chown chmod sync; do
   if ! command -v "$cmd" > /dev/null 2>&1; then
     die "Required command '$cmd' is not installed or not in PATH."
   fi
@@ -104,8 +104,9 @@ device_identity() {
 
 # 2/3. Topology enumeration + the two safety guards, as ONE function so it can
 # run TWICE. flash.sh does the same: the first call is fail-fast UX before the
-# operator is asked anything, the second closes the confirm-to-write TOCTOU window, because a partition can be
-# mounted (by udisks2, by a desktop, by hand) while the prompt sits open. The
+# operator is asked anything, the second closes the confirm-to-write TOCTOU
+# window, because a partition can be mounted (by udisks2, by a desktop, by hand)
+# while the prompt sits open. The
 # previous version enumerated ONCE before the prompt and then unmounted from
 # that stale list afterwards — so a mount that appeared during the prompt was
 # neither guarded nor unmounted, while a comment claimed the race was
@@ -123,10 +124,9 @@ inspect_device_topology() {
     read -r node_path node_type _ <<< "$node_entry"
     [[ -n "$node_path" ]] || continue
 
-    # ALLOW-LIST, not block-list (`lvm|crypt|raid*|mpath` would
-    # silently pass dm, dmraid, linear, stratis and anything added upstream
-    # later). The only node types a
-    # persistence target may carry are the disk itself, its partitions and
+    # ALLOW-LIST, not block-list (`lvm|crypt|raid*|mpath` would silently pass
+    # dm, dmraid, linear, stratis and anything added upstream later). The only
+    # node types a persistence target may carry are the disk itself, its partitions and
     # loop devices; everything else means an upper block layer is actively
     # consuming this device. flash.sh carries the same allow-list and the
     # same reasoning — enumerating "bad" types by name is how new stack
@@ -225,6 +225,19 @@ for ((i = ${#DEV_NODES[@]} - 1; i >= 0; i--)); do
     printf ' -> Unmounting %s (mounted at %s)...\n' "$part" "$mnt"
     umount -- "$mnt" || die "Failed to unmount $mnt. Aborting."
   done
+done
+
+# A btrfs of several disks is mounted under the name of one: findmnt does not name
+# the others. The kernel knows: it re-reads no table of a disk with a partition in
+# use. Tried again, as udev opens what was just unmounted. A loop device without
+# partition scanning cannot be asked, and says so in other words.
+udevadm settle
+for ((tries = 1; ; tries++)); do
+  in_use=$(LC_ALL=C blockdev --rereadpt "$DEV" 2>&1) && break
+  [[ "$in_use" == *busy* ]] || break
+  ((tries < 5)) ||
+    die "The kernel reports '$DEV' as busy: something that this script cannot see uses it (a btrfs of several disks, a container, a VM). Release it and retry."
+  sleep 1
 done
 
 # Record existing partitions safely, once the kernel has them all: one that it had

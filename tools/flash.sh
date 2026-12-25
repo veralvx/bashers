@@ -296,13 +296,16 @@ if [[ "$DEV_TYPE" != "disk" && "$DEV_TYPE" != "loop" ]]; then
   die "'$DEV' is a '$DEV_TYPE', not a raw disk. Flash the base block device (e.g., /dev/sdb)."
 fi
 
+# What it is now, to notice below an image that is still being downloaded.
+image_state() { stat -c '%s %y' -- "$IMG" 2> /dev/null || true; }
+IMG_STATE=$(image_state)
 IMG_SIZE=$(stat -c '%s' -- "$IMG")
 ((IMG_SIZE > 0)) || die "Image file '$IMG' is empty (0 bytes) - likely a failed or truncated download. Refusing to wipe the device for it."
 
 if ! DEV_SIZE=$(lsblk -nd -b -o SIZE -- "$DEV" 2> /dev/null) || [[ -z "$DEV_SIZE" ]]; then
   die "Failed to query size of block device $DEV"
 fi
-readonly IMG_SIZE DEV_SIZE
+readonly IMG_STATE IMG_SIZE DEV_SIZE
 
 if ((IMG_SIZE > DEV_SIZE)); then
   die "Image size ($IMG_SIZE bytes) exceeds the target device capacity ($DEV_SIZE bytes)."
@@ -430,6 +433,8 @@ if [[ "$IDENTITY_NOW" != "$IDENTITY_AT_CONFIRM" ]]; then
   die "Device at '$DEV' changed identity between confirmation and lock (was: ${IDENTITY_AT_CONFIRM:-<none>}; now: ${IDENTITY_NOW:-<none>}). A replug likely renamed devices. Re-run and re-confirm."
 fi
 check_device_topology
+[[ "$(image_state)" == "$IMG_STATE" ]] ||
+  die "Image '$IMG' changed while the question waited. Is it still being downloaded? Nothing was written."
 
 printf '\n--- Step 1: Flashing Image ---\n'
 printf 'Quiescing device and dismantling active mounts on %s...\n' "$DEV"
@@ -484,13 +489,20 @@ if ((RRP_SUPPORTED)); then
   fi
 fi
 
+# nocreat: a disk pulled out by now would be a regular file made in /dev.
 if [[ -n "$THROTTLE" ]]; then
   # No pv -c (cursor mode): it only coordinates several pv instances in one
   # pipeline, and it hangs forever on terminals that never answer the ESC[6n
   # cursor-position query (serial consoles, CI ptys).
-  pv -p -t -e -a -b -W -N "Flashing $DEV" -L "$THROTTLE" "$IMG" | dd of="$DEV" bs=4M iflag=fullblock oflag=direct conv=fsync status=none
+  pv -p -t -e -a -b -W -N "Flashing $DEV" -L "$THROTTLE" "$IMG" | dd of="$DEV" bs=4M iflag=fullblock oflag=direct conv=fsync,nocreat status=none
 else
-  dd if="$IMG" of="$DEV" bs=4M oflag=direct conv=fsync status=progress
+  dd if="$IMG" of="$DEV" bs=4M oflag=direct conv=fsync,nocreat status=progress
+fi
+
+# dd writes the file to its end, wherever that is by now; the check below compares
+# as many bytes as it had at the start.
+if [[ "$(image_state)" != "$IMG_STATE" ]]; then
+  die "Image '$IMG' changed while it was written. Is it still being downloaded? Run it again once it is complete."
 fi
 
 FLASH_STATE="VERIFYING"

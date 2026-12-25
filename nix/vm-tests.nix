@@ -16,6 +16,7 @@
         tools.flash
         tools.persist
         pkgs.lvm2 # dmsetup
+        pkgs.btrfs-progs
       ];
     };
     testScript = ''

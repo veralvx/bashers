@@ -43,12 +43,16 @@ Both take a whole disk and refuse:
 - an answer that does not come from the terminal: it is read from `/dev/tty`, so a pipe cannot
   confirm.
 
+Both ask the kernel too, before the first write: a btrfs of several disks is mounted under the name
+of one, and `findmnt` does not name the others.
+
 `flash` also refuses a disk that is write-protected, smaller than the image, or in use as swap, where
 `persist` turns that swap off.
 
 After the answer the disk is inspected again, as it can be mounted, or replaced by another, while the
-question waits. `flash` reads back what it wrote, and compares. `persist` formats the partition that
-was not there before, and refuses if there are two.
+question waits. `flash` reads back what it wrote, and compares. It stops if the image has changed
+since it started: one still being downloaded would be written further than it is compared. `persist`
+formats the partition that was not there before, and refuses if there are two.
 
 `persist` appends the partition Debian's `live-boot` looks for. Other distributions' live images,
 NixOS's among them, use other mechanisms.
@@ -65,6 +69,10 @@ exits 0 if the presentation gave any audio. A directory that cannot be read is a
 The output is made under a name of its own, and gets the final one once it is whole, or the next free
 one: another run can have taken it meanwhile. An interrupted run removes it.
 
+`ffmpeg-full` is there for its decoders, as a presentation can hold any audio. Its encoders are
+`libmp3lame`, `flac` and `pcm_s16le`: every build of ffmpeg-full has them.
+
+## timer
 
 A background timer is the script itself, started again under `setsid`, with a file of `KEY=VALUE`
 lines under `$XDG_RUNTIME_DIR/timer` that is parsed and never sourced. It sleeps as `sleep N & wait`,
@@ -73,6 +81,10 @@ countdown is computed from the end time at each tick, so a suspended laptop does
 
 The file holds when the process started beside its id. An id alone is used again: after a crash or a
 reboot, `--kill` would end whichever program had it.
+
+Without `$XDG_RUNTIME_DIR` the files are under `/tmp/timer-UID`, which is refused if it is a link or
+another user's: anyone can make that name first, and `--list` deletes a file that it cannot read as a
+timer.
 
 The notification never expires on its own. `notify-send --wait` is not used: it blocks its sender.
 
