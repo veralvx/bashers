@@ -36,7 +36,7 @@ jobs:
 
       - name: Install Nix
         # flakes on, and the job's token for GitHub fetches
-        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
 
       # the formatter's verdict as `nix fmt` gives it: --ci formats, and fails if that changed a
       # file, as the flake's `format` check fails
@@ -61,7 +61,7 @@ jobs:
 
       - name: Install Nix
         # its enable_kvm, on by default, opens /dev/kvm to Nix's build users
-        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
 
       - name: The virtual machine
         run: nix build --no-update-lock-file --no-link --print-build-logs .#vmTests.x86_64-linux.disk-tools
