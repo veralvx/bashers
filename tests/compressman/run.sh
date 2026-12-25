@@ -2736,6 +2736,32 @@ sel uncountable_cue_keeps_sources && {
     assert has_output "sources kept" && ok
 }
 
+# Under --flatten the record that says "converted" must neither let the next run delete the sources nor
+# make it convert them again.
+sel uncountable_cue_flattens_once && {
+  t uncountable_cue_flattens_once
+  mkdir sub
+  $MK cd "sub/g1.bin" 300 2
+  head -c 235200 /dev/urandom > sub/g2.bin
+  echo sbi > sub/G.sbi
+  printf 'FILE "g1.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\nFILE "g2.bin" BINARY\n' > sub/G.cue
+  run_ps1 -r --flatten < /dev/null
+  run_ps1 -r --flatten < /dev/null
+  assert [ "$RC" = 0 ] && assert [ "$(find . -name '*.chd')" = ./G.chd ] && assert [ -f sub/g2.bin ] && assert [ -f sub/G.cue ] &&
+    assert [ -f sub/G.sbi ] && assert [ -f G.sbi ] && ok
+}
+
+sel uncountable_chd_stays && {
+  t uncountable_chd_stays
+  $MK dvd "a.iso" 300
+  head -c $((2352 * 100)) /dev/urandom > b.bin
+  printf 'FILE "a.iso" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\nFILE "b.bin" BINARY\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n' > m.cue
+  chdman createcd -c none -i m.cue -o M.chd > /dev/null 2>&1
+  rm a.iso b.bin m.cue
+  run_ps1 --decompress < /dev/null
+  assert [ "$RC" = 0 ] && assert [ -s M.bin ] && assert [ -f M.chd ] && assert has_output "is kept" && ok
+}
+
 # In 7z's -o a * is the archive's name, and in unrar's archive a pattern.
 sel star_in_archive_name && {
   t star_in_archive_name

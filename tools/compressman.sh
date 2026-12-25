@@ -505,7 +505,7 @@ abandon_item() { # $1 item desc
 remove_sources() { # $@ = files to delete; all must succeed
   local f s rc=0 sheet=${*: -1}
   ((KEEP)) && {
-    log "  keeping sources (--keep)"
+    log "  keeping sources$( ((UNCOUNTED)) || printf ' (--keep)')"
     return 0
   }
   DELETING=1
@@ -988,7 +988,7 @@ parse_cue() {
 }
 
 # Cross-check that the CHD covers exactly the source image.
-# UNCOUNTED: there is nothing to check a CD against (convert_and_publish resets it).
+# UNCOUNTED: there is nothing to check a CD against (the callers reset it).
 UNCOUNTED=0
 check_chd_size() { # $1 = chd, $2 = dvd|cd, $3 = expected bytes (dvd) or frames (cd, may be "")
   local chd=$1 kind=$2 expect=$3 info logical frames=0 n
@@ -2313,6 +2313,10 @@ finish_item() { # $1 out, $2 source bytes, $3 stem, $4 sidecar source dir, $5 so
   local out=$1 total=$2 stem=$3 sidecar_dir=$4 src_dir=$5
   shift 5
   log "  OK: ${out#./} ($(human "$(file_size "$out")") from $(human "$total") image)"
+  if ((UNCOUNTED)); then
+    warn "sources kept: a file of the cue has no track, two sector sizes, or a track of an unusual type, so nothing shows that ${out#./} holds all of it"
+    local KEEP=1 # for all that this calls
+  fi
   local out_stem=${out##*/}
   out_stem=${out_stem%.*}
   place_sidecars "$stem" "$sidecar_dir" "$(dirname -- "$out")" "$out_stem" || {
@@ -2321,14 +2325,6 @@ finish_item() { # $1 out, $2 source bytes, $3 stem, $4 sidecar source dir, $5 so
     cleanup_partial
     return 1
   }
-  if ((UNCOUNTED)); then
-    warn "sources kept: a file of the cue has no track, two sector sizes, or a track of an unusual type, so nothing shows that ${out#./} holds all of it"
-    if [[ -n $CUR_WORK ]]; then
-      rm -rf -- "${CUR_WORK:?}"
-      CUR_WORK=
-    fi
-    return 0
-  fi
   # Only now: the record lets a later run delete this source as a duplicate.
   write_src_sidecar "$out" "$@"
   if [[ -n $CUR_WORK ]]; then
@@ -2368,7 +2364,7 @@ write_src_sidecar() { # $1 out, $2.. the source files
   ((FLATTEN)) || return 0
   local out=$1
   shift
-  printf '%s %s\n' "$(sha1_of_set "$@")" "$(file_size "$out")" > "$(src_sidecar_of "$out")" 2> /dev/null || :
+  printf '%s %s%s\n' "$(sha1_of_set "$@")" "$(file_size "$out")" "$( ((UNCOUNTED)) && printf ' uncounted')" > "$(src_sidecar_of "$out")" 2> /dev/null || :
 }
 sha1_of_set() { printf '%s\0' "$@" | sort -z | xargs -0 cat -- | sha1sum | cut -c1-40; }
 # The source set of a candidate: the item plus whatever the profile says it
@@ -2392,7 +2388,7 @@ resolve_collision() {
     [[ $rec == "$(sha1_of_set "${SRCSET[@]}")" ]] && return 1
   else
     sc=$(src_sidecar_of "$out")
-    if [[ -f $sc ]] && rec=$(< "$sc") && [[ ${rec#* } == "$(file_size "$out")" ]] &&
+    if [[ -f $sc ]] && rec=$(< "$sc") && rec=${rec% uncounted} && [[ ${rec#* } == "$(file_size "$out")" ]] &&
       [[ ${rec%% *} == "$(sha1_of_set "${SRCSET[@]}")" ]]; then
       return 1
     fi
@@ -2406,6 +2402,10 @@ resolve_collision() {
 drop_duplicate() { # $1 existing output, $2 item, $3.. its sources -> 4 (duplicate) or 1
   local out=$1 item=$2
   shift 2
+  if grep -qs ' uncounted$' -- "$(src_sidecar_of "$out")"; then
+    log "SKIP (${out#./} was made of it, but could not be checked against it): ${item#./}"
+    return 2
+  fi
   log "DUPLICATE (same source as ${out#./}): ${item#./}"
   ((DRY_RUN)) && return 4
   p_verify "$out" || {
@@ -2675,10 +2675,15 @@ process_decompress_item() { # $1 = a .chd / .rvz / ...
     cleanup_partial
     return 1
   }
+  UNCOUNTED=0
   p_decompress_crosscheck "$item" "$kind" "$wdir" "$stem" || {
     cleanup_partial
     return 1
   }
+  if ((UNCOUNTED)); then
+    warn "$DESC is kept: a file of the extracted cue has two sector sizes, or a track of an unusual type, so nothing shows that all of it is there"
+    local KEEP=1 # for all that this calls
+  fi
   # Every output, not only the primary checked above: a CD also has a .bin.
   for f in "${DECOMP_OUTS[@]}"; do
     dst=$out_dir/${f##*/}

@@ -11,7 +11,8 @@ only reports. `compressman --help` is the manual. What it rests on:
   duplicates still verifies.
 - **A cue whose frames cannot be counted keeps its sources**: a `FILE` without a
   `TRACK`, two sector sizes in one file, or a track of an unusual type. chdman
-  drops the first, and `chdman verify` compares a CHD with itself.
+  drops the first, and `chdman verify` compares a CHD with itself. A CHD whose
+  extracted cue is of that kind is kept too.
 - **A file a sheet references is never an image of its own**, in any console's
   run. A lone data track converts, verifies and matches its own size, so every
   check passes while the set's audio is orphaned. So `.cue`, `.gdi`, `.ccd`
