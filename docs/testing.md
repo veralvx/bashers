@@ -1,0 +1,65 @@
+# Testing
+
+```sh
+just test                # every suite, in Nix's sandbox
+just test timer sax      # these
+just vm-test             # flash and persist, on the disks of a virtual machine
+just coverage            # which lines the suites run
+just checks              # all but the virtual machine
+```
+
+## The suites
+
+`tests/<name>/run.sh` is a Bash script that prints a line for each check and fails if one did.
+`tests/lib.sh` holds what they share; `compressman`'s and `disk-tools`' have their own.
+`nix/suites.nix` says what each finds on `PATH`:
+
+- **the installed command**, where nothing has to be replaced: `clean-caches`, `compresspdf`,
+  `extractors`, `rsync-backup`, `sax`, `timer`;
+- **the script itself**, where a stub stands in for a program: the package's own, ahead of `PATH`,
+  would hide it. `bin2chd` and `compressman` (`chdman` made to fail), `cargo-hash` (crates.io),
+  `typreview` (Zathura's window).
+
+The `starts` check starts every command with an empty environment.
+
+Not covered: `sax` on the old binary formats, which start LibreOffice; `timer`'s notification and
+sound; `typreview` in the real Zathura; `cargo-hash` against the real crates.io; a disk
+replaced while a tool asks; a stick that lies about its size or its writes; file systems that cannot
+hold what ext4 does, such as FAT. Of `flash`: the lock of another process, a mount in another
+namespace, an image on a device above the target, an empty image, an `umount` that fails. Of
+`persist`: two partitions that appear at once, swap, device-mapper, a pipe that answers, and the
+unmounting of what a desktop mounted.
+
+Adding a stub or a fixture:
+
+- A builder has no `/usr` and no `/bin/bash`. A stub that is executed names its interpreter by its
+  resolved path, and calls the real program by the one that `command -v` gave before the stub joined
+  `PATH`.
+- Root ignores a file's mode, and a builder is not root: a fixture that nobody may read passes only
+  for root.
+- A program that the script calls belongs to its package's `runtimeInputs`, not only to the suite's
+  `path`: listed there alone, the suite passes and the package lacks it.
+
+A suite runs outside Nix too, on the scripts, if the programs it needs are on `PATH`:
+
+```sh
+tests/cargo-hash/run.sh
+```
+
+## The virtual machine
+
+`tests/disk-tools/run.sh` overwrites `/dev/vdb` and `/dev/vdc`: never run it by hand. It is
+`vmTests`, not a check, as it wants KVM. Without it, some minutes, and Nix has to be told to go on:
+
+```sh
+nix build .#vmTests.x86_64-linux.disk-tools -L --option system-features "kvm nixos-test"
+```
+
+`mount` takes a disk's type from udev's database. After it makes a file system, the suite waits until
+udev has read the disk again: without that, it sometimes mounted one as what it held before.
+
+## Coverage
+
+[kcov](https://github.com/SimonKagstrom/kcov) counts the lines of each tool that its suite ran. It is
+not a check: it counts lines and not branches, and a line that ran is not a line that was tested. Use
+it to find what no test reaches. `flash` and `persist` are not in it.

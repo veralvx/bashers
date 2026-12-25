@@ -1,0 +1,16 @@
+# lychee (`just links`): the links of the files git tracks.
+
+# a link that passed, cached a day (.lycheecache, which git ignores)
+cache = true
+max_cache_age = "1d"
+# a refused connection or a 429 retried 10 s apart: a brief outage waited out
+retry_wait_time = 10
+
+exclude = [
+    # built at run time: from a variable or a format string
+    '\$|\{|%7B',
+    # a host with no dot, which no public one lacks
+    "^https?://[^/.]+(/|$)",
+    # crates.io's two hosts, which cargo-hash builds its addresses on: they serve no front page
+    '^https://(index|static)\.crates\.io/?$',
+]

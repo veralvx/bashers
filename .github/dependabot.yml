@@ -1,0 +1,36 @@
+# The actions, and the flake's nixpkgs (GitHub offers the nix ecosystem to public repositories
+# alone). Actions are `ci`, but nixpkgs `build(deps)`: it changes what the tools run on, so the
+# changelog lists it.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "sunday"
+      time: "07:00"
+      timezone: "UTC"
+    commit-message:
+      prefix: "ci"
+    groups:
+      # a major update comes alone: dependabot-automerge.yml leaves it, and what is with it, to a person
+      actions:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: "nix"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+      time: "07:00"
+      timezone: "UTC"
+    commit-message:
+      prefix: "build"
+      include: "scope"
+    cooldown:
+      default-days: 7

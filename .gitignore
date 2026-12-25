@@ -1,10 +1,7 @@
-# ruff's cache, and the bytecode of the tests' fixture generators
-.ruff_cache/
+# the caches of Python, ruff and lychee (`just links`)
 __pycache__/
-# kcov's report (`just coverage`)
-/coverage
+/.ruff_cache/
+/.lycheecache
 # Nix's build links, direnv's cache
 /result*
 /.direnv
-# lychee's cache (`just links`)
-/.lycheecache
