@@ -192,6 +192,12 @@ ensure_state_dir() {
     mkdir -p "$STATE_BASE"
     chmod 700 "$STATE_BASE"
   fi
+  # Anyone can make the fallback's name in /tmp first, and lead it to files that
+  # --list would then delete as corrupt.
+  if [[ -z ${XDG_RUNTIME_DIR:-} ]] && [[ -L $STATE_BASE || ! -O $STATE_BASE ]]; then
+    printf '%s: %s is not a directory of yours\n' "$PROG" "$STATE_BASE" >&2
+    exit 1
+  fi
   mkdir -p "$STATE_DIR"
   chmod 700 "$STATE_DIR"
 }
@@ -301,14 +307,18 @@ list_timers() {
 }
 
 kill_one() { # kill_one ID -> 0 killed, 1 no such timer
-  local f=$STATE_DIR/$1
+  local f=$STATE_DIR/$1 tries
   [[ -f $f ]] || return 1
-  read_state "$f"
   # PID 0 is the parent's placeholder, written in the instant before the
   # detached child advertises its real pid. Signalling it would be
-  # `kill 0` — TERM to the CALLER'S whole process group — so the
-  # placeholder is never signalled: removing the file is enough, and the
-  # child (which checks for its file before sleeping) exits on its own.
+  # `kill 0` — TERM to the CALLER'S whole process group — and removing the
+  # file is not enough: the child may have read it, and would write it again.
+  # So the child is given a moment to come up.
+  for ((tries = 0; tries < 50; tries++)); do
+    read_state "$f" 2> /dev/null || return 1
+    [[ $R_PID =~ ^0?$ ]] || break
+    sleep 0.1
+  done
   if [[ $R_PID =~ ^[1-9][0-9]*$ ]] && running; then
     kill "$R_PID" 2> /dev/null || true
   fi

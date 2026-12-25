@@ -83,4 +83,39 @@ check "a timer of the version before is listed" test "$(timer --list | wc -l)" =
 check "and cancelled" exits 0 timer --kill 1
 check "with its process" gone "$pid"
 
+# Cancelled in the moment before its process has written its id: a setsid that starts it late.
+stub setsid <<< 'sleep 1; exec "$@"'
+script=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../tools" && pwd)/timer.sh
+PATH="$WORK/stubs:$PATH" "$script" -n -b 1h > /dev/null
+check "one that is still starting is cancelled" exits 0 timer --kill 1
+sleep 2
+check "and does not come back" test "$(timer --list)" = "no active timers"
+rm "$WORK/stubs/setsid"
+# The file as the process has read it already, when it is cancelled.
+stub mv <<< 'sleep 1; exec '"$(command -v mv)"' "$@"'
+PATH="$WORK/stubs:$PATH" "$script" -n -b 1h > /dev/null
+sleep 0.5
+check "its process is there" test -e "$XDG_RUNTIME_DIR/timer/.1.tmp"
+check "nor one that is writing its id" exits 0 timer --kill 1
+sleep 2
+check "comes back" test "$(timer --list)" = "no active timers"
+
+# Without a runtime directory the state is in /tmp, where another user can have made its name first.
+unset XDG_RUNTIME_DIR
+base=/tmp/timer-$(id -u)
+if [ -e "$base" ] || [ -L "$base" ]; then
+  echo "SKIP a state directory that is not one's own: $base exists"
+else
+  mkdir -p "$WORK/victim/timer"
+  echo mine > "$WORK/victim/timer/thesis.txt"
+  ln -s "$WORK/victim" "$base"
+  check "a state directory that is a link is refused" exits 1 timer --list
+  check "by --kill-all too" exits 1 timer --kill-all
+  check "and nothing there is deleted" test -f "$WORK/victim/timer/thesis.txt"
+  rm "$base"
+  check "one of its own is made" exits 0 timer --list
+  check "for this user alone" test "$(stat -c %a "$base")" = 700
+  rm -r "$base"
+fi
+
 finish

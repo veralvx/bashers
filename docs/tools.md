@@ -59,10 +59,6 @@ LibreOffice only turns the old binary formats into ones that are zip archives; t
 unpacked from those. A presentation that fails is counted, and the batch goes on. That is why it
 runs without `errexit`.
 
-`ffmpeg-full` is there for its decoders, as a presentation can hold any audio. Its encoders are
-`libmp3lame`, `flac` and `pcm_s16le`: every build of ffmpeg-full has them.
-
-## timer
 A damaged presentation, or a track that ffmpeg cannot read, costs only itself: the run says so, and
 exits 0 if the presentation gave any audio. A directory that cannot be read is a failure.
 

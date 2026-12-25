@@ -44,6 +44,6 @@ in
     pkgs.unzip # for the script itself, whose other needs are stubs
     pkgs.zip
   ] (installed [ "sax" ]);
-  timer = installed [ "timer" ];
+  timer = with' [ pkgs.util-linux ] (installed [ "timer" ]); # setsid, for the script itself
   typreview = with' [ pkgs.procps ] (raw "typreview"); # pgrep
 }
