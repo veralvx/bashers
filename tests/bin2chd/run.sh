@@ -39,6 +39,10 @@ disc . loose
 echo mine > mine
 check "a cue at the top" exits 0 "$BIN2CHD" --go
 check "deletes nothing" test -f mine -a -f loose.bin -a -f loose.cue
+tree alone
+disc . loose
+check "also with nothing beside it" exits 0 "$BIN2CHD" --go
+check "deletes nothing either" test -f loose.bin -a -f loose.cue
 
 # A GD-ROM: chdman pads the tracks so that the second area starts at 45000.
 tree gdrom
@@ -140,7 +144,7 @@ if [ -r G/locked ]; then
   echo "SKIP a directory that cannot be listed: this user reads everything"
 else
   exits 0 "$BIN2CHD" --go || true
-  check "a directory that cannot be listed stays" test -f G/g.bin -a -f g.chd
+  check "a directory that cannot be listed stays" test -f G/g.bin -a -f G/g.cue -a -f g.chd
 fi
 chmod 700 G/locked
 

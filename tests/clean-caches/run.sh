@@ -36,6 +36,8 @@ check "--paths takes a whole name" exits 0 clean-caches --paths build "$d/names"
 check "and no part of one" test ! -e "$d/names/build" -a -d "$d/names/build-old" -a -d "$d/names/rebuild"
 check "a path is no name" exits 2 clean-caches --paths names/rebuild "$d"
 check "/" exits 2 clean-caches -n /
+check "/nix/store" exits 2 clean-caches -n /nix/store
+check "or anything in it" exits 2 clean-caches -n "$(dirname -- "$(readlink -f -- "$(command -v clean-caches)")")"
 ln -s /etc "$d/etc"
 check "a link to a system root" exits 2 clean-caches -n "$d/etc"
 tagged "$d/two/x"

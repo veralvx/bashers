@@ -18,6 +18,10 @@ done
 check "rsync-backup keeps app1" test -n "$(find "$r/dst" -path '*app1/target/precious')"
 check "rsync-backup keeps aXb" test -n "$(find "$r/dst" -path '*aXb/target/precious')"
 check "rsync-backup excludes every tagged cache" test -d "$r/dst/src/plain" -a -z "$(find "$r/dst" -name junk)"
+mkdir "$r/src/forged" && touch "$r/src/forged/precious"
+echo 'Signature: something else' > "$r/src/forged/CACHEDIR.TAG"
+rsync-backup --exclude-caches --paths "$r/src" --target "$r/dst" > "$r/log" 2>&1 || cat "$r/log"
+check "rsync-backup keeps a directory whose tag is not signed" test -f "$r/dst/src/forged/precious"
 
 # fresh: sources A and B, a backup of both that also holds what is gone from A, and an entry `other`
 # that no source has. It is the working directory, and HOME is beside it.

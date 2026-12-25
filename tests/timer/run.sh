@@ -45,6 +45,9 @@ check "one is cancelled" exits 0 timer --kill 1
 check "only that one" test "$(timer --list | awk 'NR > 1 { print $1 }')" = 2
 check "its process is gone" gone "$pid"
 check "an unknown one is an error" exits 2 timer --kill 9
+echo mine > "$XDG_RUNTIME_DIR/mine"
+check "a path is no id" exits 2 timer --kill ../mine
+check "and its file stays" test -f "$XDG_RUNTIME_DIR/mine"
 check "the rest are cancelled" exits 0 timer --kill-all
 check "none is left" test "$(timer --list)" = "no active timers"
 

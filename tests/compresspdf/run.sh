@@ -26,6 +26,8 @@ check "as it is" cmp in.pdf fits.pdf
 
 check "a cap that needs pages as images" exits 0 compresspdf in.pdf -t 60k -o small.pdf
 check "is kept" test "$(size small.pdf)" -le 60000
+check "one that the first guess exceeds" exits 0 compresspdf in.pdf -t 45k -o smaller.pdf
+check "is kept too" test "$(size smaller.pdf)" -le 45000
 check "both pages are there" test "$(gs -q -dNODISPLAY -dNOSAFER -c '(small.pdf) (r) file runpdfbegin pdfpagecount = quit')" = 2
 
 check "a cap nothing reaches is a failure" exits 1 compresspdf in.pdf -t 100 -o never.pdf

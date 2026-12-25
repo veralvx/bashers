@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Mock test-suite for compressman. Usage: tests/compressman/run.sh [test-name ...]
 # COMPRESSMAN=<binary> runs the suite against a built compressman; unset, as in
-# the Nix check (nix/checks.nix says why), it runs against
+# the Nix check (nix/suites.nix says why), it runs against
 # tools/compressman.sh in the repository. Sandboxes are created under TMPDIR,
 # never a hardcoded /tmp.
 #
@@ -251,6 +251,17 @@ sel corrupt_zip && {
   run_script < /dev/null
   assert [ "$RC" = 1 ] && assert [ -f "Bully (USA).zip" ] && assert [ ! -e "Bully (USA).chd" ] &&
     assert has_output "extraction failed" && assert has_output "FAILED: Bully (USA).zip" && assert no_leftovers && ok
+}
+
+# Stored, the image comes out whole and wrong, at its right size: only unzip's status tells.
+sel corrupt_zip_stored && {
+  t corrupt_zip_stored
+  $MK dvd "Bully (USA).iso" 600
+  zip -q0 "Bully (USA).zip" "Bully (USA).iso" && rm "Bully (USA).iso"
+  printf 'damaged!' | dd of="Bully (USA).zip" bs=1 seek=400000 conv=notrunc 2> /dev/null
+  run_script < /dev/null
+  assert [ "$RC" = 1 ] && assert [ -f "Bully (USA).zip" ] && assert [ ! -e "Bully (USA).chd" ] &&
+    assert has_output "extraction failed" && assert no_leftovers && ok
 }
 
 sel zip_extra_member && {
