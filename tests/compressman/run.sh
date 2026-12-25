@@ -2751,6 +2751,43 @@ sel uncountable_cue_flattens_once && {
     assert [ -f sub/G.sbi ] && assert [ -f G.sbi ] && ok
 }
 
+mk_uncountable() { # $1 directory, $2 stem: a FILE without a TRACK
+  mkdir -p "$1"
+  $MK cd "$1/$2 a.bin" 100 2
+  head -c 235200 /dev/urandom > "$1/$2 b.bin"
+  printf 'FILE "%s a.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\nFILE "%s b.bin" BINARY\n' "$2" "$2" > "$1/$2.cue"
+}
+chds() { find . -name '*.chd' | sort | tr '\n' ,; }
+
+sel uncountable_twins_flatten_once && {
+  t uncountable_twins_flatten_once
+  mk_uncountable s1 G && mk_uncountable s2 G
+  run_ps1 -r --flatten < /dev/null
+  run_ps1 -r --flatten < /dev/null
+  assert [ "$RC" = 0 ] && assert [ "$(chds)" = "./G (1).chd,./G.chd," ] && assert [ -f s1/G.cue ] && assert [ -f s2/G.cue ] && ok
+}
+
+sel uncountable_discs_flatten_once && {
+  t uncountable_discs_flatten_once
+  mk_uncountable s1 "G (Disc 1)" && mk_uncountable s2 "G (Disc 2)"
+  run_ps1 -r --flatten --m3u < /dev/null
+  run_ps1 -r --flatten --m3u < /dev/null
+  assert [ "$RC" = 0 ] && assert [ "$(chds)" = "./G/G (Disc 1).chd,./G/G (Disc 2).chd," ] && assert [ -f "s1/G (Disc 1).cue" ] &&
+    assert [ "$(wc -l < G/G.m3u)" = 2 ] && ok
+}
+
+sel uncountable_chd_flattens_once && {
+  t uncountable_chd_flattens_once
+  $MK dvd "a.iso" 300
+  head -c $((2352 * 100)) /dev/urandom > b.bin
+  printf 'FILE "a.iso" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\nFILE "b.bin" BINARY\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n' > m.cue
+  mkdir s && chdman createcd -c none -i m.cue -o s/M.chd > /dev/null 2>&1
+  rm a.iso b.bin m.cue
+  run_ps1 -r --flatten --decompress < /dev/null
+  run_ps1 -r --flatten --decompress < /dev/null
+  assert [ "$RC" = 0 ] && assert [ "$(find . -name '*.bin')" = ./M.bin ] && assert [ -f s/M.chd ] && ok
+}
+
 sel uncountable_chd_stays && {
   t uncountable_chd_stays
   $MK dvd "a.iso" 300

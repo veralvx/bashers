@@ -2377,21 +2377,32 @@ source_set_of() { # $1 item -> SRCSET
   if p_companions "$1" 2> /dev/null; then SRCSET=("${COMPANIONS[@]}" "$1"); fi
 }
 # $1 wanted out. The caller must have filled SRCSET with source_set_of: this
-# runs inside $(...), and a subshell assignment never reaches the parent. Prints
-# the out path to use; returns 1 = duplicate (caller removes SRCSET and stops),
-# 0 = use what was printed.
+# runs inside $(...), and a subshell assignment never reaches the parent. Returns
+# 0 and prints the out path to use, or 1 = duplicate (caller removes SRCSET and
+# stops), and prints the output that was made of the same source.
 resolve_collision() {
-  local out=$1 sc rec stem ext n=1
+  local out=$1 sc rec stem ext n=1 made was
   if [[ -n ${PLANNED[$out]:-} ]]; then # dry run: no output to ask, so compare the sources
     rec=$(sha1_of_set "${SRCSET[@]}")
     source_set_of "${PLANNED[$out]}"
-    [[ $rec == "$(sha1_of_set "${SRCSET[@]}")" ]] && return 1
-  else
-    sc=$(src_sidecar_of "$out")
-    if [[ -f $sc ]] && rec=$(< "$sc") && rec=${rec% uncounted} && [[ ${rec#* } == "$(file_size "$out")" ]] &&
-      [[ ${rec%% *} == "$(sha1_of_set "${SRCSET[@]}")" ]]; then
+    [[ $rec == "$(sha1_of_set "${SRCSET[@]}")" ]] && {
+      printf '%s' "$out"
       return 1
+    }
+  else
+    # Also what an earlier run named "Stem (n)", or --m3u moved into its folder.
+    if [[ ! -e $out ]] && disc_set_of "$(stem_of "$out")"; then
+      out=$(group_dir_for "$(dirname -- "$out")" "$SET_BASE")/${out##*/}
     fi
+    rec=$(sha1_of_set "${SRCSET[@]}")
+    for made in "$out" "${out%.*} ("*").${out##*.}"; do
+      sc=$(src_sidecar_of "$made")
+      if [[ -f $sc && -f $made ]] && was=$(< "$sc") && [[ ${was% uncounted} == "$rec $(file_size "$made")" ]]; then
+        printf '%s' "$made"
+        return 1
+      fi
+    done
+    out=$1
   fi
   stem=${out%.*} ext=${out##*.}
   while [[ -e "$stem ($n).$ext" || -n ${PLANNED["$stem ($n).$ext"]:-} ]]; do n=$((n + 1)); done
@@ -2493,7 +2504,7 @@ process_archive() { # $1 = archive path
         out=$resolved # stem stays the SOURCE stem
         warn "$DESC: ${arc##*/} exists at the top level with different content; writing ${out#./}"
       else
-        drop_duplicate "$out" "$arc" "$arc"
+        drop_duplicate "$resolved" "$arc" "$arc"
         return
       fi
     else
@@ -2636,7 +2647,11 @@ process_decompress_item() { # $1 = a .chd / .rvz / ...
         primary_name=$(p_decompress_primary "$item" "$kind" "$stem")
         warn "$DESC: ${primary##*/} exists at the top level with different content; writing as ${stem}"
       else
-        log "DUPLICATE (same source as ${primary#./}): $DESC"
+        if grep -qs ' uncounted$' -- "$(src_sidecar_of "$resolved")"; then
+          log "SKIP (${resolved#./} was made of it, but could not be checked against it): $DESC"
+          return 2
+        fi
+        log "DUPLICATE (same source as ${resolved#./}): $DESC"
         ((DRY_RUN)) || {
           remove_sources "$item" || return 1
           ((KEEP)) || prune_empty_dirs "$(dirname -- "$item")"
@@ -2711,6 +2726,7 @@ process_decompress_item() { # $1 = a .chd / .rvz / ...
   }
   rm -rf -- "${CUR_WORK:?}"
   CUR_WORK=
+  if ((UNCOUNTED)); then write_src_sidecar "$out_dir/$primary_name" "$item"; fi # or the next run extracts it again
   m3u_unpass "$item" "$out_dir/$primary_name"
   remove_sources "$item" || return 1
   # A stale --flatten sidecar would let a later lift "prove" a duplicate against
@@ -2779,7 +2795,7 @@ process_item() { # $1 = loose image / sheet / kept file
         out=$resolved # stem stays the SOURCE stem: sidecars and m3u sets key on it
         warn "$DESC: ${item##*/} exists at the top level with different content; writing ${out#./}"
       else
-        drop_duplicate "$out" "$item" "${SRCSET[@]}"
+        drop_duplicate "$resolved" "$item" "${SRCSET[@]}"
         return
       fi
     else
