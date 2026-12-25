@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# sax, as installed, on presentations made of a zip and its media, which is all it reads of a
+# .pptx. The old binary formats, which LibreOffice converts first, are not covered. Needs ffmpeg,
+# ffprobe and zip.
+# shellcheck source=tests/lib.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/../lib.sh"
+
+cd "$WORK"
+export HOME=$WORK
+mkdir -p deck/ppt/media silent/ppt/media decks
+tone() { ffmpeg -v error -f lavfi -i "sine=frequency=$1:duration=$2" "$3"; }
+tone 440 1 deck/ppt/media/media1.wav
+tone 880 2 deck/ppt/media/media10.m4a
+tone 660 1 deck/ppt/media/media2.mp3
+ffmpeg -v error -f lavfi -i color=size=16x16:duration=1 silent/ppt/media/muted.mp4
+(cd deck && zip -qr "../decks/A talk.pptx" ppt)
+(cd silent && zip -qr ../decks/silent.pptx ppt)
+seconds() { ffprobe -v error -show_entries format=duration -of csv=p=0 "$1" | cut -d. -f1; }
+
+check "each track is extracted" exits 0 sax -i "decks/A talk.pptx" -a wav -o out
+check "in the slides' order" test "$(for f in "out/A talk_audios"/*; do seconds "$f"; done | xargs)" = "1 1 2"
+check "in the format asked for" test "$(find out -name '*.wav' | wc -l)" = 3
+check "a second run takes another name" exits 0 sax -i "decks/A talk.pptx" -a wav -o out
+check "and keeps the first" test -d "out/A talk_audios" -a -d "out/A talk_audios_1"
+
+check "a directory, joined" exits 0 sax --input=decks -c --audio-format=flac --output-dir=joined
+check "into one file" test "$(seconds "joined/A talk.flac")" = 4
+check "nothing from a muted video" test "$(find joined -type f | wc -l)" = 1
+
+echo no > "deck/ppt/media/media3.mp3"
+(cd deck && zip -qr ../decks/partly.pptx ppt)
+check "one bad track costs only itself" exits 0 sax -i decks/partly.pptx -o part
+check "and is named" says media3.mp3
+check "the others are there" test "$(find part -name '*.mp3' | wc -l)" = 3
+
+echo no > broken.pptx
+check "a file that is no archive fails" exits 1 sax -i broken.pptx -o broken
+check "an unknown format" exits 1 sax -i decks -a ogg
+check "no presentation" exits 1 sax -i deck
+check "no input" exits 1 sax
+
+finish

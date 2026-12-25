@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# compresspdf, as installed, on a PDF of a page of text and a page of noise. Needs gs and pdftotext.
+# shellcheck source=tests/lib.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/../lib.sh"
+
+cd "$WORK"
+cat > page.ps << 'PS'
+%!PS
+/Helvetica findfont 24 scalefont setfont
+72 700 moveto (selectable words) show showpage
+gsave 72 72 translate 250 250 scale
+/s 1500 string def
+1500 1500 8 [1500 0 0 1500 0 0] { 0 1 1499 { s exch rand 256 mod put } for s } image
+grestore showpage
+PS
+gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -dEncodeGrayImages=false -sOutputFile=in.pdf page.ps
+size() { stat -c %s "$1"; }
+before=$(sha256sum < in.pdf)
+
+check "with no cap, a smaller PDF" exits 0 compresspdf in.pdf
+check "beside the input" test "$(size in-compressed.pdf)" -lt "$(size in.pdf)"
+check "the text is still text" sh -c 'pdftotext in-compressed.pdf - | grep -q "selectable words"'
+
+check "one that fits is copied" exits 0 compresspdf in.pdf -t 5MB -o fits.pdf
+check "as it is" cmp in.pdf fits.pdf
+
+check "a cap that needs pages as images" exits 0 compresspdf in.pdf -t 60k -o small.pdf
+check "is kept" test "$(size small.pdf)" -le 60000
+check "both pages are there" test "$(gs -q -dNODISPLAY -dNOSAFER -c '(small.pdf) (r) file runpdfbegin pdfpagecount = quit')" = 2
+
+check "a cap nothing reaches is a failure" exits 1 compresspdf in.pdf -t 100 -o never.pdf
+check "which says so" says "target unreachable"
+
+check "the input is not overwritten" exits 2 compresspdf in.pdf -o ./in.pdf
+check "a size it cannot read" exits 2 compresspdf in.pdf -t 2XB
+check "no input" exits 2 compresspdf
+
+head -c 1000000 in.pdf > cut.pdf
+check "a damaged one is repaired" exits 0 compresspdf cut.pdf
+check "the input is unchanged" test "$(sha256sum < in.pdf)" = "$before"
+check "no workspace is left" test -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'compresspdf.*')"
+
+finish

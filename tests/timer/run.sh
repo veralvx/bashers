@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# timer, as installed. -n throughout: no test sends a notification.
+# shellcheck source=tests/lib.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/../lib.sh"
+
+export XDG_RUNTIME_DIR=$WORK/run
+mkdir "$XDG_RUNTIME_DIR"
+trap 'timer --kill-all > /dev/null 2>&1; rm -rf -- "$WORK"' EXIT
+
+# the DURATION column of a background timer, which is then cancelled
+duration() {
+  timer -n -b "$@" > /dev/null
+  timer --list | awk 'NR == 2 { print $4, $5, $6 }' | sed 's/ *$//'
+  timer --kill-all > /dev/null
+}
+
+# A leading zero is decimal, whichever way the duration is given.
+check "010m is ten minutes" test "$(duration 010m)" = 10m
+check "08m is eight" test "$(duration 08m)" = 8m
+check "--minutes 08 --seconds 010" test "$(duration --minutes 08 --seconds 010)" = "8m 10s"
+check "1H20M10S" test "$(duration 1H20M10S)" = "1h 20m 10s"
+check "--time=90m" test "$(duration --time=90m)" = "1h 30m"
+
+for bad in 0s 1m1h '1h 20m' 5 -1s; do
+  check "refuses $bad" exits 2 timer -n -b "$bad"
+done
+check "refuses --time beside --hours" exits 2 timer -n -b --time 5m --hours 1
+check "none of those started" test "$(timer --list)" = "no active timers"
+
+check "a timer in the foreground ends" exits 0 timer -n 1s
+
+# shellcheck disable=SC2329  # `check` calls it
+gone() {
+  for _ in $(seq 50); do
+    kill -0 "$1" 2> /dev/null || return 0
+    sleep 0.1
+  done
+  return 1
+}
+timer -n -b 1h > /dev/null
+timer -n -b 2h > /dev/null
+pid=$(sed -n 's/^PID=//p' "$XDG_RUNTIME_DIR"/timer/1*)
+check "two are listed" test "$(timer --list | wc -l)" = 3
+check "one is cancelled" exits 0 timer --kill 1
+check "only that one" test "$(timer --list | awk 'NR > 1 { print $1 }')" = 2
+check "its process is gone" gone "$pid"
+check "an unknown one is an error" exits 2 timer --kill 9
+check "the rest are cancelled" exits 0 timer --kill-all
+check "none is left" test "$(timer --list)" = "no active timers"
+
+timer -n -b 1s > /dev/null
+sleep 2.5
+check "one that ended is not listed" test "$(timer --list)" = "no active timers"
+
+finish
