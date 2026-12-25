@@ -22,11 +22,6 @@ usage() {
   exit "${1:-1}"
 }
 
-# --- PRE-FLIGHT SECURITY CHECK ---
-if ((EUID != 0)); then
-  die "This pipeline must be executed as root (e.g., sudo persist ...)"
-fi
-
 # --- CLEANUP & TRAPS ---
 # shellcheck disable=SC2317,SC2329  # invoked only via trap: 2317=body unreachable, 2329=defn (split in shellcheck 0.10)
 cleanup() {
@@ -77,6 +72,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# --- PRE-FLIGHT SECURITY CHECK ---
+if ((EUID != 0)); then
+  die "This pipeline must be executed as root (e.g., sudo persist ...)"
+fi
 
 # --- VALIDATION ---
 [[ -n "$DEV" ]] || usage

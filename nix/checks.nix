@@ -62,7 +62,7 @@ lib.mapAttrs suite (import ./suites.nix { inherit pkgs tools; })
     failed=0
     for exe in ${lib.escapeShellArgs (map lib.getExe (lib.attrValues tools))}; do
       name=$(basename "$exe")
-      if [ "$name" = typreview ] || [ "$name" = persist ]; then args=() want=1; else args=(--help) want=0; fi
+      if [ "$name" = typreview ]; then args=() want=1; else args=(--help) want=0; fi
       got=0
       env -i HOME="$TMPDIR" "$exe" "''${args[@]}" > log 2>&1 || got=$?
       if [ "$got" = "$want" ] && grep -q "$name" log; then
