@@ -53,6 +53,7 @@ lib.mapAttrs tool {
       coreutils # basename dirname mktemp mv rm printf sort
       findutils # find -- its exit status gates the deletion
       gawk # --help
+      gnugrep # chdman info's frame counts
       gnused # the cue parser
       util-linux # flock -- refuses a second instance in the same tree
     ];

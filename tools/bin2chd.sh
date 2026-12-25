@@ -28,7 +28,7 @@
 # multi-disc folder keeps its own directory with the .m3u and gains CHDs where
 # the Disc subdirectories were.
 #
-# NOTHING IS DELETED UNTIL ALL FIVE HOLD:
+# NOTHING IS DELETED UNTIL ALL SIX HOLD:
 #   1. chdman createcd exited 0
 #   2. chdman verify passes on the result -- the CHD's own SHA1 re-derived, so
 #      a truncated or interrupted conversion cannot pass
@@ -37,7 +37,13 @@
 #      references. An extra file -- a save, a readme, a second cue, a nested
 #      directory -- means the CHD does not replace the directory, so the
 #      directory stays and the case is reported.
-#   5. the CHD is on disk (sync -f)
+#   5. the CHD has as many frames as the bins: every bin has a track, of a known
+#      sector size, and is a whole number of sectors. chdman drops what is past
+#      the last whole sector, or has no track, and says nothing
+#   6. the CHD is on disk (sync -f)
+#
+# Then the cue and its bins are deleted, and the directory if that empties it: a
+# file that appeared during the conversion stays.
 #
 # M3U FILES ARE REWRITTEN, not deleted: a line naming a .cue is repointed to that
 # cue's own CHD, when this run made it or when the cue is gone and the CHD is
@@ -124,6 +130,38 @@ cue_bins() {
     -e 's/^[[:space:]]*FILE[[:space:]]\+\([^"'"'"'[:space:]]\+\)[[:space:]].*/\1/p'
 }
 
+# The frames of the cue's bins, or fails where they cannot be told: $1 the cue,
+# then its bins.
+cue_frames() {
+  local cue=$1 dir i size frames=0
+  local -a sector
+  shift
+  dir=$(dirname -- "$cue")
+  # Each FILE's sector size, one per line; 0 with no track, an unknown one, or two.
+  mapfile -t sector < <(tr -d '\r' < "$cue" | awk '
+    BEGIN { n = split("MODE1/2048 MODE2/2048 MODE1/2352 MODE2/2352 AUDIO MODE2/2336", t)
+            split("2048 2048 2352 2352 2352 2336", s); for (i = 1; i <= n; i++) size[t[i]] = s[i] }
+    $1 == "FILE" { if (files++) print now + 0; now = "" }
+    $1 == "TRACK" { this = size[$3] + 0; now = (now == "" || now == this) ? this : 0 }
+    END { if (files) print now + 0 }')
+  (($# > 0 && ${#sector[@]} == $#)) || return 1
+  for ((i = 0; i < ${#sector[@]}; i++)); do
+    size=$(stat -c %s -- "$dir/$1") || return 1
+    ((sector[i] > 0 && size > 0 && size % sector[i] == 0)) || return 1
+    frames=$((frames + size / sector[i]))
+    shift
+  done
+  printf '%s' "$frames"
+}
+
+# The frames of a CHD's tracks, without the padding of a GD-ROM's.
+chd_frames() {
+  local info
+  info=$(chdman info -v -i "$1" 2> /dev/null) || return 1
+  grep -oE '(FRAMES|PAD):[0-9]+' <<< "$info" |
+    awk -F: '{ sum += $1 == "PAD" ? -$2 : $2 } END { printf "%d", sum }'
+}
+
 while IFS= read -r -d '' cue; do
   dir=$(dirname -- "$cue")
   base=$(basename -- "$cue")
@@ -142,6 +180,12 @@ while IFS= read -r -d '' cue; do
     printf '%s\n' "$(basename -- "$cue")"
     cue_bins "$cue"
   )
+  # Without one, chdman reads the sheet for ever.
+  if ((${#want[@]} < 2)); then
+    warn "FAIL  $base -- the cue names no FILE"
+    failed=$((failed + 1))
+    continue
+  fi
   # Fail closed: a process substitution would discard find's exit status, and a
   # partial listing would hide the files this check protects. Through a file the
   # status can be checked.
@@ -176,10 +220,16 @@ while IFS= read -r -d '' cue; do
   rootcue=false
   [[ $dir == "." ]] && rootcue=true
 
-  # One flag for all three reasons to keep the source, so that they cannot get
+  proven=true
+  frames=$(cue_frames "$cue" "${want[@]:1}") || {
+    proven=false
+    warn "KEEP  $base -- a bin has no track, one of an unusual kind, or part of a sector: the CHD may lack some of it"
+  }
+
+  # One flag for all the reasons to keep the source, so that they cannot get
   # out of step with the deletion below.
   keepsrc=false
-  { [[ ${#extra[@]} -gt 0 ]] || $unlistable || $rootcue; } && keepsrc=true
+  { [[ ${#extra[@]} -gt 0 ]] || $unlistable || $rootcue || ! $proven; } && keepsrc=true
   $rootcue && warn "KEEP  $base -- cue is at the top level; the CHD cannot replace a directory"
 
   if ! $GO; then
@@ -237,16 +287,22 @@ while IFS= read -r -d '' cue; do
   made["$(realpath -ms -- "$cue")"]=$out
   if $KEEP || $keepsrc; then
     say "  verified; source kept"
+  elif [[ $(chd_frames "$out" || true) != "$frames" ]]; then
+    warn "KEEP  $base -- $out does not have the $frames frames of the bins; $dir/ kept"
   elif ! sync -f -- "$out"; then
     warn "KEEP  $base -- could not flush $out to disk; $dir/ kept"
   else
-    # ${dir:?} aborts rather than running rm -rf on an empty path. One
-    # unremovable directory must not end the run: its CHD is already verified
-    # and published.
-    if rm -rf -- "${dir:?}"; then
+    # What was listed, and no more. The cue goes last, so that an interrupted
+    # or failed deletion leaves no bin without its cue. One unremovable directory must not
+    # end the run: its CHD is already verified and published.
+    bins=()
+    for h in "${have[@]}"; do
+      [[ $dir/$h == "$cue" ]] || bins+=("$dir/$h")
+    done
+    if rm -f -- "${bins[@]}" && rm -f -- "$cue" && rmdir -- "$dir"; then
       say "  verified; removed $dir/"
     else
-      warn "KEEP  $base -- CHD is good but $dir/ could not be removed"
+      warn "KEEP  $base -- CHD is good but $dir/ could not be removed, or holds a new file"
     fi
   fi
 done < <(find . -type f -iname '*.cue' -print0 | sort -z)

@@ -6,9 +6,17 @@ What `--help` does not say, and a change would have to keep. `rsync-backup`, `co
 ## bin2chd
 
 The sources are deleted only when the CHD provably replaces them: `createcd` exited 0, `chdman
-verify` passed, the output is not empty, the directory held nothing but the cue and its bins, and
-the CHD is on the disk. The listing that answers the fourth fails closed: if `find` cannot read the
-directory completely, the source stays. Without `--go` it is a dry run.
+verify` passed, the output is not empty, the directory held nothing but the cue and its bins, the
+CHD has as many frames as the bins, and it is on the disk. The listing that answers the fourth fails
+closed: if `find` cannot read the directory completely, the source stays. Without `--go` it is a dry
+run.
+
+- The frames are counted because `chdman verify` compares a CHD with itself. `createcd` drops what is
+  past a bin's last whole sector, and a bin without a `TRACK`, and exits 0.
+- A disc whose bins cannot be counted (`WAVE`, two sector sizes in one file) is converted, and kept.
+- What is deleted is the cue and its bins, by name, and then the directory if it is empty: a file that
+  appeared during the conversion stays.
+- A cue that names no `FILE` is refused: chdman never ends on one.
 
 ## compresspdf
 
