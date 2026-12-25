@@ -23,7 +23,7 @@ in
   ] (installed [ "compresspdf" ]);
   # python3 makes its images. Nothing else is added: what the script calls belongs to the package.
   compressman = with' [ pkgs.python3 ] (raw "compressman");
-  extractors = with' [ pkgs.zip ] (installed [
+  extractors = with' [ pkgs.python3 pkgs.zip ] (installed [
     "unzip-files"
     "unrar-files"
     "untar-files"

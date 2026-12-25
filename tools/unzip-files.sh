@@ -161,9 +161,15 @@ extract() {
 }
 
 # Extracted beside its place, and moved there whole: an archive can pass its check
-# and still fail to extract.
+# and still fail to extract. What it holds can be read-only.
 partial=
-trap '[[ -z $partial ]] || rm -rf -- "$partial"' EXIT
+# shellcheck disable=SC2329  # the trap below calls it
+cleanup() {
+  [[ -n $partial ]] || return 0
+  chmod -R u+rwX -- "$partial"
+  rm -rf -- "$partial"
+}
+trap cleanup EXIT
 
 status=0
 for archive in "${archives[@]}"; do
@@ -192,10 +198,15 @@ for archive in "${archives[@]}"; do
   printf '%s: %s -> %s/\n' "$self" "$archive" "$dir"
   # Verification happens BEFORE mkdir so a bad archive leaves nothing behind.
   verify "$archive"
-  partial=$(mktemp -d "$PWD/.$self.XXXXXX")
+  # Relative: 7-Zip replaces a * in its -o with the archive's name.
+  partial=$(mktemp -d "./.$self.XXXXXX")
   mkdir "$partial/new"
   extract "$archive" "$partial/new"
+  # The archive can have made it read-only, and then it cannot change parent.
+  mode=$(stat -c %a -- "$partial/new")
+  chmod u+w -- "$partial/new"
   mv -T -- "$partial/new" "$dir"
+  chmod "$mode" -- "$dir"
   rmdir -- "$partial"
   partial=
 done

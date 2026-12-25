@@ -23,8 +23,7 @@ just checks              # all but the virtual machine
 The `starts` check starts every command with an empty environment.
 
 Not covered: `sax` on the old binary formats, which start LibreOffice; `timer`'s notification and
-sound; `typreview` in the real Zathura; `cargo-hash` against the real crates.io; a RAR that extracts, as
-no free program makes one; `flash --throttle`; a disk replaced while a tool asks; two partitions that
+sound; `typreview` in the real Zathura; `cargo-hash` against the real crates.io; `flash --throttle`; a disk replaced while a tool asks; two partitions that
 appear at once, and swap, on `persist`'s disk; a stick that lies about its size or its writes.
 
 Adding a stub or a fixture:

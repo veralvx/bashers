@@ -2,6 +2,7 @@
 # unzip-files, unrar-files and untar-files, as installed.
 # shellcheck source=tests/lib.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/../lib.sh"
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 # Upper-case extensions, and a colon in a tar's name.
 u=$WORK/tar
@@ -35,6 +36,9 @@ zip -q 'What?.zip' first
 zip -q Whats.zip second
 check "a ? in a name" exits 0 unzip-files
 check "is no pattern" test -f 'What?/first' -a ! -e 'What?/second'
+zip -q 'Bad?.zip' first && echo no > Bads.zip
+check "nor is it when it is checked" exits 2 unzip-files
+check "which would be of both" test -f 'Bad?/first'
 echo no > 'W*.rar'
 check "one unrar would expand" exits 1 unrar-files
 check "is refused" says "rename it"
@@ -67,5 +71,31 @@ cd "$WORK/none"
 check "no archive is an error" exits 1 unzip-files
 check "an unknown option" exits 2 unzip-files -x
 check "anything after one" exits 2 unzip-files -n -x
+
+# In 7-Zip's -o a * is the archive's name.
+mkdir "$WORK/a*b"
+cd "$WORK/a*b"
+zip -qj Foo.zip "$WORK/wild/first"
+check "a * in the directory's path" exits 0 unzip-files
+check "is no pattern either" test -f Foo/first
+
+# As from the Nix store. A directory is moved to another parent only if it can be written.
+mkdir "$WORK/locked"
+cd "$WORK/locked"
+mkdir -p t/sub && echo x > t/sub/f && chmod 555 t/sub t
+tar -C t -cf ro.tar .
+check "a read-only tree" exits 0 untar-files
+check "stays read-only" test -f ro/sub/f -a "$(stat -c %a ro ro/sub | xargs)" = "555 555"
+tar -C t -cf bad.tar . && mkdir -p u && echo f > u/sub && tar -C u -rf bad.tar sub
+check "one that fails" exits 2 untar-files
+check "is removed all the same" test -z "$(find . -maxdepth 1 -name '.untar-files.*')"
+chmod -R u+w .
+
+mkdir "$WORK/real"
+cd "$WORK/real"
+echo text > f.txt
+python3 "$HERE/../compressman/mkrar.py" 'B [1].rar' f.txt
+check "a real RAR" exits 0 unrar-files
+check "is extracted" cmp f.txt 'B [1]/f.txt'
 
 finish

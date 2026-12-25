@@ -90,5 +90,6 @@ which gets its name once it is whole.
 - Only regular files count: extracting `foo.tar.7z` leaves a directory named `foo.tar`.
 - `unrar-files` uses `unrar`: the free 7-Zip cannot read RAR, and says that the archive is corrupt.
 - 7-Zip, unzip and unrar take the archive's own name for a pattern, and read whichever file matches.
+- It extracts into a relative path: 7-Zip replaces a `*` in its `-o` with the archive's name.
   `-spd` turns that off in 7-Zip; `compressman` and `sax`, which use unzip, escape the name or link
   to it; unrar has no such way, so a RAR with a `*` or `?` in its name is refused.
