@@ -315,6 +315,7 @@ release level:
         | any(.workflowName == "Nix" and .conclusion == "success")
             and all(.conclusion == "success" or .conclusion == "skipped")' <<< "$runs" > /dev/null; then
         echo "error: CI has not passed on this commit: $runs" >&2
+        echo "Dependabot's merges start none: gh workflow run nix.yml --repo $repository --ref main" >&2
         exit 1
     fi
 

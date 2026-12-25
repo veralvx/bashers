@@ -23,9 +23,12 @@ just checks              # all but the virtual machine
 The `starts` check starts every command with an empty environment.
 
 Not covered: `sax` on the old binary formats, which start LibreOffice; `timer`'s notification and
-sound; `typreview` in the real Zathura; `cargo-hash` against the real crates.io;
-a disk replaced while a tool asks; two partitions that appear at once, and swap, on `persist`'s disk;
-a stick that lies about its size or its writes.
+sound; `typreview` in the real Zathura; `cargo-hash` against the real crates.io; a disk
+replaced while a tool asks; a stick that lies about its size or its writes; file systems that cannot
+hold what ext4 does, such as FAT. Of `flash`: the lock of another process, a mount in another
+namespace, an image on a device above the target, an empty image, an `umount` that fails. Of
+`persist`: two partitions that appear at once, swap, device-mapper, a pipe that answers, and the
+unmounting of what a desktop mounted.
 
 Adding a stub or a fixture:
 

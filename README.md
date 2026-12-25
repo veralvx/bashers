@@ -20,7 +20,8 @@ Command-line tools in Bash for Linux, each packaged with its dependencies by Nix
 `<tool> --help` is the manual of each; `typreview` prints its usage when run alone.
 [docs/](docs/) says why they work as they do.
 
-**Some of them delete or overwrite.** `flash` and `persist` rewrite a whole disk, and ask first.
+**Some of them delete or overwrite.** `flash` rewrites a whole disk, `persist` adds a partition to one, and both ask
+first.
 `rsync-backup` deletes from the backup what its sources no longer hold: try it with `--dry-run`. So
 does `clean-caches` with what it finds: `--dry-run` lists it. `bin2chd` and `compressman` delete a
 source once its converted copy is verified; `bin2chd` only does so with `--go`.

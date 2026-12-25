@@ -59,7 +59,7 @@ feat(rsync-backup)!: require --target
 ```
 
 The git hooks (`just install-hooks`) check the same before a commit and a push; never bypass them with
-`--no-verify`.
+`--no-verify`. `git revert` writes `Revert "..."`, which they refuse: reword it as `revert: ...`.
 
 ## 7. Before you claim a change is done
 
