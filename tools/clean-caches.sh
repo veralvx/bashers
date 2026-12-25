@@ -149,6 +149,8 @@ declare -a CHECKED=()
 for root in "${ROOTS[@]}"; do
   [ -e "$root" ] || die "no such path: $root"
   [ -d "$root" ] || die "not a directory: $root"
+  # $(...) drops it, and the directory cleaned would be another.
+  [[ $root != *$'\n' ]] || die "a name that ends in a newline is not supported: $root"
   resolved=$(readlink -m -- "$root") || die "cannot resolve: $root"
 
   # THE REFUSALS. Each of these is a path where a recursive delete is a
@@ -198,8 +200,8 @@ if [ "${#NAMES[@]}" -gt 0 ]; then
   done
   while IFS= read -r -d '' d; do
     named+=("$d")
-  done < <(find "${CHECKED[@]}" ${find_args[@]+"${find_args[@]}"} -type d \( "${name_args[@]}" \) -prune -print0)
-  wait "$!" || unread=1
+  done < <(find "${CHECKED[@]}" ${find_args[@]+"${find_args[@]}"} -type d \( "${name_args[@]}" \) -prune -print0 2> /dev/null)
+  # What it could not read, the first search has said: they walk the same trees.
 fi
 
 # DEDUPLICATED, because a directory can be both tagged and named, and removing
@@ -268,7 +270,7 @@ for d in ${sorted[@]+"${sorted[@]}"}; do
   targets+=("$d")
 done
 
-if [ "${#targets[@]}" -eq 0 ]; then
+if [ "${#targets[@]}" -eq 0 ] && [ "$interrupted" -eq 0 ]; then
   note "no cache directories found under: ${CHECKED[*]}"
   exit "$unread"
 fi

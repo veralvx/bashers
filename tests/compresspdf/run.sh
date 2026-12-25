@@ -63,4 +63,16 @@ check "is no larger" test "$(size tiny-compressed.pdf)" -le "$(size tiny.pdf)"
 check "the input is unchanged" test "$(sha256sum < in.pdf)" = "$before"
 check "no workspace is left" test -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'compresspdf.*')"
 
+mkdir -p tmp/compresspdf.{d,abcdef,ghijkl}
+echo mine > tmp/compresspdf.d/notes
+echo $$ > tmp/compresspdf.abcdef/.pid
+(exit 0) &
+echo $! > tmp/compresspdf.ghijkl/.pid
+wait
+touch -d '2 hours ago' tmp/*
+TMPDIR=$PWD/tmp exits 0 compresspdf in.pdf -o reaped.pdf
+check "a workspace whose run died is removed" test ! -e tmp/compresspdf.ghijkl
+check "one in use is not" test -d tmp/compresspdf.abcdef
+check "nor a directory of the user's" test -f tmp/compresspdf.d/notes
+
 finish

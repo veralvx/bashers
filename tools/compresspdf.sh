@@ -219,12 +219,17 @@ main() {
 
   # ---------- workspace + cleanup ----------
   # Reap work dirs orphaned by runs that died with no chance to clean up (SIGKILL, the
-  # OOM killer, power loss); the traps below cover every catchable signal. Only dirs
-  # untouched for an hour, so a concurrent run's dir is left alone.
-  find "${TMPDIR:-/tmp}" -maxdepth 1 -type d -name 'compresspdf.*' -mmin +60 \
-    -exec rm -rf -- {} + 2> /dev/null || true
+  # OOM killer, power loss); the traps below cover every catchable signal. Only those
+  # that hold the process id of a run, which has ended.
+  local old
+  for old in "${TMPDIR:-/tmp}"/compresspdf.??????; do
+    if [[ -s $old/.pid ]] && ! kill -0 "$(< "$old/.pid")" 2> /dev/null; then
+      rm -rf -- "$old" 2> /dev/null || true
+    fi
+  done
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/compresspdf.XXXXXX") ||
     fail "could not create a temp directory under ${TMPDIR:-/tmp}"
+  echo $$ > "$WORK/.pid"
   # EXIT removes the workspace on every path, including death by a caught signal.
   # INT/TERM must *terminate*: a handler that merely cleans up and returns lets the
   # script resume with its workspace already deleted, so a Ctrl-C surfaces as a bogus

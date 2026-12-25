@@ -29,7 +29,8 @@ a size cap.
 
 Ghostscript makes an empty PDF of a file it cannot read, and for one protected by a password exits 0
 too. So its log must name a page read before the output counts as one. Of a damaged file it keeps
-what it could read, and exits 0: the log says so, and the tool repeats it as a warning.
+what it could read, and exits 0: the log says so, and the tool repeats it as a warning. It says
+nothing of a page whose content is missing altogether, which the format allows.
 
 ## flash and persist
 
@@ -89,7 +90,7 @@ which gets its name once it is whole.
 - The outermost extension decides: `foo.tar.7z` is 7-Zip's, not tar's.
 - Only regular files count: extracting `foo.tar.7z` leaves a directory named `foo.tar`.
 - `unrar-files` uses `unrar`: the free 7-Zip cannot read RAR, and says that the archive is corrupt.
-- 7-Zip, unzip and unrar take the archive's own name for a pattern, and read whichever file matches.
 - It extracts into a relative path: 7-Zip replaces a `*` in its `-o` with the archive's name.
+- 7-Zip, unzip and unrar take the archive's own name for a pattern, and read whichever file matches.
   `-spd` turns that off in 7-Zip; `compressman` and `sax`, which use unzip, escape the name or link
   to it; unrar has no such way, so a RAR with a `*` or `?` in its name is refused.

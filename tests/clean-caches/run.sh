@@ -64,4 +64,13 @@ stub rm <<< 'kill -TERM "$PPID"; exec '"$rm"' "$@"'
 PATH="$WORK/stubs:$PATH" check "a signal ends the run" exits 143 "$script" "$d/signal"
 check "with the rest untouched" test ! -e "$d/signal/a" -a -d "$d/signal/b" -a -d "$d/signal/c"
 
+# shellcheck disable=SC2016  # the stub expands it
+stub find <<< 'kill -TERM "$PPID"'
+mkdir "$d/none"
+PATH="$WORK/stubs:$PATH" check "also while it searches" exits 143 "$script" "$d/none"
+tagged "$d/line/x"
+mkdir "$d/line"$'\n'
+check "a name that ends in a newline is refused" exits 2 clean-caches "$d/line"$'\n'
+check "and the one without it is left alone" test -d "$d/line/x"
+
 finish

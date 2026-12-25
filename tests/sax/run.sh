@@ -40,6 +40,15 @@ cp "decks/A talk.pptx" "brackets/Talk [12].pptx"
 check "brackets in a name" exits 0 sax -i "brackets/Talk [12].pptx" -o brackets/out
 check "are no pattern" test "$(find brackets/out -name '*.mp3' | wc -l)" = 3
 
+mkdir -p mine/muted_audios.partial "mine/A talk_audios.partial"
+echo mine > "mine/A talk_audios.partial/note"
+exits 0 sax -i "decks/A talk.pptx" -o mine
+check "a directory of the user's" test -f "mine/A talk_audios.partial/note" -a -d "mine/A talk_audios"
+check "with the usual mode" test "$(stat -c %a "mine/A talk_audios")" = "$(stat -c %a mine)"
+echo mine > "mine/A talk.tmp.mp3" && echo mine > "mine/A talk.mp3.tmp.mp3"
+exits 0 sax -c -i "decks/A talk.pptx" -o mine
+check "and a file" test "$(cat mine/*.tmp.mp3 | xargs)" = "mine mine"
+
 echo no > broken.pptx
 check "a file that is no archive fails" exits 1 sax -i broken.pptx -o broken
 check "an unknown format" exits 1 sax -i decks -a ogg

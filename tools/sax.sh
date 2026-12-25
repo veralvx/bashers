@@ -230,16 +230,18 @@ while IFS= read -r -d '' presentation_file; do
       if ((CONCATENATE == 1)); then
         audio_temp_dir="$temp_dir/audio_streams"
       else
-        audio_temp_dir="${output_target}.partial"
-        rm -rf -- "$audio_temp_dir" # Ensure clean slate
+        # Beside its place, under a name that nothing has, and with a new
+        # directory's mode: mktemp's is 700.
+        audio_temp_dir=$(mktemp -d -- "${output_target}.XXXXXX")
+        chmod "$(printf %o $((0777 & ~$(umask))))" -- "$audio_temp_dir"
       fi
 
-      mkdir -p -- "$audio_temp_dir" || {
-        err "Failed to create working directory: $audio_temp_dir"
+      if [[ -z $audio_temp_dir ]] || ! mkdir -p -- "$audio_temp_dir"; then
+        err "Failed to create a working directory for: $output_target"
         ((++failures))
         rm -rf -- "$temp_dir"
         continue
-      }
+      fi
 
       tracks_ok=0
       tracks_failed=0
@@ -300,7 +302,7 @@ while IFS= read -r -d '' presentation_file; do
         if ((CONCATENATE == 1)); then
           log "  Concatenating audio to: $output_target"
 
-          temp_output_audio="${output_target}.tmp.${AUDIO_FORMAT}"
+          temp_output_audio="$temp_dir/joined.$AUDIO_FORMAT"
 
           # Encode the pristine WAV files into the final lossy/lossless target container
           if ! ffmpeg -nostdin -f concat -safe 0 -i "$list_file" "${FFMPEG_ENCODE_ARGS[@]}" -y "$temp_output_audio" \
