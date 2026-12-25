@@ -94,16 +94,17 @@ if [[ "$DEV_TYPE" != "disk" && "$DEV_TYPE" != "loop" ]]; then
   die "'$DEV' is a '$DEV_TYPE', not a raw disk. Persistence must be appended to the base block device (e.g., /dev/sdb)."
 fi
 
-# Identity of the target: device number, model, serial, size. Taken when the
-# operator confirms and compared under the lock, so that a replug that
-# reshuffles /dev/sdX names in between is detected.
+# Identity of the target: device number, model, serial, size. Taken before the
+# disk is shown and compared after the answer, so that a replug that reshuffles
+# /dev/sdX names in between is detected. No lock, unlike flash: sfdisk takes the
+# disk's own (--lock), and would wait for ours.
 device_identity() {
   lsblk -nrdo 'MAJ:MIN,MODEL,SERIAL,SIZE' -- "$DEV" 2> /dev/null || true
 }
 
 # 2/3. Topology enumeration + the two safety guards, as ONE function so it can
-# run TWICE. flash.sh does the same, and documents why: the first call is fail-fast UX before the operator is asked anything, the
-# second closes the confirm-to-write TOCTOU window, because a partition can be
+# run TWICE. flash.sh does the same: the first call is fail-fast UX before the
+# operator is asked anything, the second closes the confirm-to-write TOCTOU window, because a partition can be
 # mounted (by udisks2, by a desktop, by hand) while the prompt sits open. The
 # previous version enumerated ONCE before the prompt and then unmounted from
 # that stale list afterwards — so a mount that appeared during the prompt was
@@ -167,6 +168,7 @@ inspect_device_topology() {
 inspect_device_topology
 
 # --- WARNING & CONFIRMATION ---
+IDENTITY_AT_CONFIRM=$(device_identity)
 printf '===========================================================\n'
 printf 'WARNING: This will create a new persistence partition on %s\n' "$DEV"
 printf 'It will format all remaining unallocated space as ext4.\n'
@@ -182,7 +184,6 @@ printf '===========================================================\n'
 if ! { : < /dev/tty; } 2> /dev/null; then
   die "No controlling terminal available (/dev/tty does not open); refusing to repartition without explicit human confirmation."
 fi
-IDENTITY_AT_CONFIRM=$(device_identity)
 read -r -p "Are you sure you want to proceed? (Type 'yes' to continue): " confirmation < /dev/tty || confirmation=""
 
 if [[ "${confirmation:-}" != "yes" ]]; then
