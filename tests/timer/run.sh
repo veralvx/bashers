@@ -60,7 +60,18 @@ printf 'END=%s\nDUR=1h\nPID=%s\nNOTIFY=0\nBEEP=0\nMODE=bg\n' "$(($(date +%s) + 3
 check "it is not listed" test "$(timer --list)" = "no active timers"
 printf 'END=%s\nDUR=1h\nPID=%s\nNOTIFY=0\nBEEP=0\nMODE=bg\n' "$(($(date +%s) + 3600))" "$other" > "$XDG_RUNTIME_DIR/timer/1"
 timer --kill-all > /dev/null
+printf 'END=%s\nDUR=1h\nPID=%s\nSTART=1\nNOTIFY=0\nBEEP=0\nMODE=bg\n' "$(($(date +%s) + 3600))" "$other" > "$XDG_RUNTIME_DIR/timer/1"
+timer --kill-all > /dev/null
 check "and the other program lives" kill -0 "$other"
 kill "$other"
+
+# One started before the file held START.
+timer -n -b 1h > /dev/null
+sleep 1
+sed -i /^START=/d "$XDG_RUNTIME_DIR/timer/1"
+pid=$(sed -n 's/^PID=//p' "$XDG_RUNTIME_DIR/timer/1")
+check "a timer of the version before is listed" test "$(timer --list | wc -l)" = 2
+check "and cancelled" exits 0 timer --kill 1
+check "with its process" gone "$pid"
 
 finish

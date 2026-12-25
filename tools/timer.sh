@@ -220,7 +220,13 @@ started() {
   read -r -a stat <<< "${stat##*) }"
   printf '%s' "${stat[19]}"
 }
-running() { [[ -n $R_START && $(started "$R_PID") == "$R_START" ]]; } # after read_state
+running() { # after read_state
+  if [[ -n $R_START ]]; then
+    [[ $(started "$R_PID") == "$R_START" ]]
+  else # written before the file held START: by the command's name
+    [[ $(tr '\0' ' ' 2> /dev/null < "/proc/$R_PID/cmdline") == *timer* ]]
+  fi
+} 2> /dev/null
 
 write_state() { # write_state FILE END DUR PID MODE
   # Atomic: tmp + mv, because two writers exist (the parent records the
