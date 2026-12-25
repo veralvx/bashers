@@ -13,9 +13,13 @@ updates:
     commit-message:
       prefix: "ci"
     groups:
+      # a major update comes alone: dependabot-automerge.yml leaves it, and what is with it, to a person
       actions:
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
     cooldown:
       default-days: 7
 
