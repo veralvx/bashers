@@ -1,0 +1,29 @@
+# The Python that makes the fixtures of tests/compressman.
+target-version = "py313"
+line-length = 100
+
+[lint]
+# Every rule, then the few that conflict or are wrong here, each with its reason. A newer ruff adds
+# rules: read them, don't silence them.
+select = ["ALL"]
+ignore = [
+    # ruff's own docs: it conflicts with `ruff format`, which owns trailing commas
+    "COM812",
+    # a copyright notice atop each file: the licence is the repository's, declared once
+    "CPY001",
+    # each function is a format its name says; its layout is in the comments beside the bytes
+    "D103",
+    # offsets and magic numbers are the point here, and an assert is the tool
+    "PLR2004",
+    "S101",
+    # seeded on purpose: the same fixture each time
+    "S311",
+    # the images are written a sector at a time, through open()
+    "PTH123",
+    # an image's fields, each a value of the command line
+    "PLR0913",
+    "PLR0917",
+]
+
+[lint.pydocstyle]
+convention = "google"

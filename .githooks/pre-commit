@@ -1,0 +1,6 @@
+#!/bin/sh
+# What fails fastest, so a commit stays quick: the shell, the Python, the workflows (actionlint and
+# zizmor), dprint; the suites and the flake are `just checks` and CI. Checks the working tree, not
+# just what is staged.
+set -eu
+just shell-check python-check actionlint zizmor dprint-check

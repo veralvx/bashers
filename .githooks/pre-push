@@ -1,0 +1,21 @@
+#!/bin/sh
+# The history of every pushed ref, as CI checks main's: `git revert` and
+# `git cherry-pick` commit without running commit-msg, and their default
+# messages (`Revert "..."`) are not Conventional Commits.
+set -eu
+while read -r line; do
+  # <local ref> <local oid> <remote ref> <remote oid>, read from the right:
+  # the local ref is as typed, and may hold spaces (`main@{1 day ago}`)
+  line="${line% *}"
+  line="${line% *}"
+  local_oid="${line##* }"
+  case "$local_oid" in
+    *[!0]*)
+      # a tag of a tree or a blob pushes no commit
+      commit="$(git rev-parse -q --verify "$local_oid^{commit}" 2> /dev/null)" || continue
+      # `..<commit>`: all its history, as `cog check` reads HEAD's
+      cog check "..$commit"
+      ;;
+    *) ;; # a deletion: nothing is pushed
+  esac
+done

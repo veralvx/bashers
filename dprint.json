@@ -1,0 +1,18 @@
+// Markdown and TOML (`just dprint-check`). The plugins at their latest (`just dprint-update`).
+{
+  "markdown": {
+    "textWrap": "maintain",
+    // the plugin's defaults are underscores
+    "emphasisKind": "asterisks",
+    "strongKind": "asterisks"
+  },
+  "toml": { "indentWidth": 4 },
+  "excludes": [
+    // git-cliff's (cliff.toml): regenerated at each release, never edited
+    "CHANGELOG.md"
+  ],
+  "plugins": [
+    "npm:@dprint/markdown@0.29.0",
+    "npm:@dprint/toml@0.10.0"
+  ]
+}
