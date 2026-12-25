@@ -5,7 +5,7 @@
 CARGO_HASH=${CARGO_HASH:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../tools" && pwd)/cargo-hash.sh}
 
 cd "$WORK"
-export WORK NIX_CONFIG="experimental-features = nix-command"
+export WORK
 # curl -sf URL, or curl -sSfL URL -o FILE; a missing page is curl's 22
 stub curl << 'S'
 page=$WORK/web/${2#https://}

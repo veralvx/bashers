@@ -203,7 +203,7 @@ tar xzf "$work/c.crate" -C "$work/x"
 # fetchzip strips the single root directory, so the NAR hash is of the crate's
 # CONTENTS -- hash the directory tar just created, not its parent.
 inner=$(find "$work/x" -mindepth 1 -maxdepth 1 -type d)
-sri=$(nix hash path --sri --type sha256 "$inner")
+sri=$(nix --extra-experimental-features nix-command hash path --sri --type sha256 "$inner")
 
 yanked_note=""
 [ "$yanked" = true ] && yanked_note="   <- YANKED"
