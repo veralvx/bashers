@@ -181,7 +181,16 @@ while IFS= read -r -d '' cue; do
     printf '%s\n' "$(basename -- "$cue")"
     cue_bins "$cue"
   )
-  # Without both, chdman reads the sheet for ever. It takes capitals only.
+  # chdman takes capitals only: a track or gap that it passes over would go with the cue.
+  # Not by `grep -q` at the end of a pipe: it ends at the first match, and the pipe fails.
+  keyword='^[[:space:]]*(FILE|TRACK|INDEX|PREGAP|POSTGAP)[[:space:]]'
+  lower=$(grep -aiE "$keyword" -- "$cue" | grep -avE "$keyword" || true)
+  if [[ -n $lower ]]; then
+    warn "FAIL  $base -- the cue has a keyword that is not in capitals, which chdman passes over"
+    failed=$((failed + 1))
+    continue
+  fi
+  # Without both, chdman reads the sheet for ever.
   if ((${#want[@]} < 2)) || ! grep -qE '^[[:space:]]*TRACK[[:space:]]+"?0*[1-9]' -- "$cue"; then
     warn "FAIL  $base -- the cue names no FILE, or no TRACK"
     failed=$((failed + 1))

@@ -81,9 +81,25 @@ check "is not given to chdman, which would never end" test -f sheetless/G/save.c
 
 tree trackless
 disc G
-printf 'FILE "g.bin" BINARY\n  track 01 MODE2/2352\n' > G/g.cue
+printf 'FILE "g.bin" BINARY\n  TRACK 00 MODE2/2352\n' > G/g.cue
 check "nor is one with no track" exits 1 timeout 20 "$BIN2CHD" --go
 check "whose bin stays" test -f G/g.bin
+
+# The frames of the bin add up without it, and the layout would go with the cue.
+tree capitals
+for d in T P; do disc $d; done
+printf '  track 02 AUDIO\n    index 01 00:00:10\n' >> T/g.cue
+sed -i 's/^ *INDEX/    pregap 00:02:00\n&/' P/g.cue
+check "a track or gap not in capitals, which chdman passes over" exits 1 "$BIN2CHD" --go
+check "keeps its directory" test -f T/g.bin -a -f P/g.bin
+# Many lines, as a sheet of 99 tracks has: a check that ends early misses some.
+tree many
+for d in 1 2 3 4 5 6 7 8; do
+  disc $d
+  { printf '    pregap 00:02:00\n' && printf 'REM\n  TRACK 02 AUDIO\n    INDEX 01 00:00:10%.0s' {1..3000}; } >> $d/g.cue
+done
+exits 1 "$BIN2CHD" --go || true
+check "nor does a long sheet hide it" test "$(grep -c 'not in capitals' "$WORK/.log")" = 8
 
 # chdman fails in each way it can.
 failing() { # $1 what it does, $2 the stub's script
