@@ -166,7 +166,7 @@ partial=
 # shellcheck disable=SC2329  # the trap below calls it
 cleanup() {
   [[ -n $partial ]] || return 0
-  chmod -R u+rwX -- "$partial"
+  chmod -R u+rwX -- "$partial" 2> /dev/null || true # a FAT stick can refuse it
   rm -rf -- "$partial"
 }
 trap cleanup EXIT
@@ -203,10 +203,13 @@ for archive in "${archives[@]}"; do
   mkdir "$partial/new"
   extract "$archive" "$partial/new"
   # The archive can have made it read-only, and then it cannot change parent.
-  mode=$(stat -c %a -- "$partial/new")
-  chmod u+w -- "$partial/new"
+  mode=
+  if [[ ! -w $partial/new ]]; then
+    mode=$(stat -c %a -- "$partial/new")
+    chmod u+w -- "$partial/new"
+  fi
   mv -T -- "$partial/new" "$dir"
-  chmod "$mode" -- "$dir"
+  [[ -z $mode ]] || chmod "$mode" -- "$dir"
   rmdir -- "$partial"
   partial=
 done

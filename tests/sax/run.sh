@@ -49,6 +49,14 @@ echo mine > "mine/A talk.tmp.mp3" && echo mine > "mine/A talk.mp3.tmp.mp3"
 exits 0 sax -c -i "decks/A talk.pptx" -o mine
 check "and a file" test "$(cat mine/*.tmp.mp3 | xargs)" = "mine mine"
 
+mkdir full && chmod 500 full
+if [ -w full ]; then
+  echo "SKIP a directory that cannot be written: this user writes everywhere"
+else
+  check "a file it cannot place" exits 1 sax -c -i "decks/A talk.pptx" -o full
+  check "or a directory" exits 1 sax -i "decks/A talk.pptx" -o full
+fi
+
 echo no > broken.pptx
 check "a file that is no archive fails" exits 1 sax -i broken.pptx -o broken
 check "an unknown format" exits 1 sax -i decks -a ogg

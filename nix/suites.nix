@@ -23,11 +23,20 @@ in
   ] (installed [ "compresspdf" ]);
   # python3 makes its images. Nothing else is added: what the script calls belongs to the package.
   compressman = with' [ pkgs.python3 ] (raw "compressman");
-  extractors = with' [ pkgs.python3 pkgs.zip ] (installed [
-    "unzip-files"
-    "unrar-files"
-    "untar-files"
-  ]);
+  extractors =
+    with'
+      (
+        tools.unzip-files.runtimeInputs
+        ++ [
+          pkgs.python3
+          pkgs.zip
+        ]
+      )
+      (installed [
+        "unzip-files"
+        "unrar-files"
+        "untar-files"
+      ]);
   # and what the script itself needs, for the case that stubs rsync
   rsync-backup = with' tools.rsync-backup.runtimeInputs (installed [ "rsync-backup" ]);
   sax = with' [

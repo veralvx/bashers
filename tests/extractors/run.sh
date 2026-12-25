@@ -98,4 +98,13 @@ python3 "$HERE/../compressman/mkrar.py" 'B [1].rar' f.txt
 check "a real RAR" exits 0 unrar-files
 check "is extracted" cmp f.txt 'B [1]/f.txt'
 
+# As on a FAT stick of another user. The script itself, by its name.
+mkdir "$WORK/nochmod"
+cd "$WORK/nochmod"
+zip -qj Foo.zip "$WORK/wild/first"
+ln -s "$HERE/../../tools/unzip-files.sh" unzip-files
+stub chmod <<< 'exit 1'
+PATH="$WORK/stubs:$PATH" check "where chmod is refused" exits 0 ./unzip-files
+check "it extracts all the same" test -f Foo/first -a -z "$(find . -name '.unzip-files.*')"
+
 finish

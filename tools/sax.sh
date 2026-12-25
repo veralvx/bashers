@@ -302,7 +302,13 @@ while IFS= read -r -d '' presentation_file; do
         if ((CONCATENATE == 1)); then
           log "  Concatenating audio to: $output_target"
 
-          temp_output_audio="$temp_dir/joined.$AUDIO_FORMAT"
+          # Beside its place, as the directory below: a copy can fail half-way.
+          temp_output_audio=$(mktemp --suffix=".$AUDIO_FORMAT" -- "$output_target.XXXXXX") || {
+            err "Failed to create a file beside: $output_target"
+            ((++failures))
+            rm -rf -- "$temp_dir"
+            continue
+          }
 
           # Encode the pristine WAV files into the final lossy/lossless target container
           if ! ffmpeg -nostdin -f concat -safe 0 -i "$list_file" "${FFMPEG_ENCODE_ARGS[@]}" -y "$temp_output_audio" \
@@ -312,13 +318,20 @@ while IFS= read -r -d '' presentation_file; do
             rm -f -- "$temp_output_audio"
             ((++failures))
           else
-            mv -- "$temp_output_audio" "$output_target"
-            log "  ✓ Success."
+            chmod "$(printf %o $((0666 & ~$(umask))))" -- "$temp_output_audio"
+            if mv -- "$temp_output_audio" "$output_target"; then
+              log "  ✓ Success."
+            else
+              ((++failures))
+            fi
           fi
         else
           # Atomic publish for per-track directories
-          mv -- "$audio_temp_dir" "$output_target"
-          log "  ✓ Success. Audio files saved to: $output_target"
+          if mv -- "$audio_temp_dir" "$output_target"; then
+            log "  ✓ Success. Audio files saved to: $output_target"
+          else
+            ((++failures))
+          fi
         fi
       else
         # Nothing usable came out of this presentation: every track either failed
