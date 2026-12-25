@@ -25,11 +25,12 @@ Both take a whole disk and refuse:
 
 - anything but a whole disk or loop device, and a disk that is write-protected or smaller than the
   image;
-- a disk with anything stacked on it (LUKS, LVM, RAID, device-mapper), active swap, or a file system
-  mounted anywhere but where desktops mount removable drives. These are lists of what is allowed: a
+- a disk with anything stacked on it (LUKS, LVM, RAID, device-mapper), or a file system mounted anywhere but where desktops mount removable drives. These are lists of what is allowed: a
   list of the bad kinds would let the next kind through;
 - an answer that does not come from the terminal: it is read from `/dev/tty`, so a pipe cannot
   confirm.
+
+`flash` also refuses a disk with active swap, where `persist` turns that swap off.
 
 The disk is inspected again after the answer, as it can be mounted while the question waits. `flash`
 reads back what it wrote, and compares.

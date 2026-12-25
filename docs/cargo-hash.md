@@ -48,3 +48,12 @@ wrong.
 
 A new version changes both, even when no dependency moved: the lock file holds the crate's own
 version.
+
+A package left at `lib.fakeHash` still evaluates: `nix flake check --no-build` passes, and only its
+build fails.
+
+`cargoLock.lockFile` and `cargoVendorDir` need no such hash. They move the pin into files that you
+keep in step with the version by hand.
+
+A crate's test that needs the network or the machine's hardware fails in Nix's sandbox. Skip that one
+with `checkFlags = [ "--skip=module::tests::name" ];`: `doCheck = false` drops all the others too.
