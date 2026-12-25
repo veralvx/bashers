@@ -107,7 +107,6 @@ lib.mapAttrs tool {
       unrar # .rar
       gzip # .gz / .tgz
       xz # .xz / .txz
-      zstd # RVZ's default codec is checked by name; zstd itself for .zst
       gnutar # .tar and friends
       coreutils # stat df od tee numfmt sort head tail cut mktemp mv cp rm mkdir dd sha1sum id date
       util-linux # flock -- one instance per games directory

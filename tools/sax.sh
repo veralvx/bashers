@@ -206,7 +206,9 @@ while IFS= read -r -d '' presentation_file; do
 
   # Extraction (Works natively for .pptx, .ppsx, and .odp)
   unzip_status=0
-  if ! unzip -q "$target_pptx" -d "$temp_dir/unzipped" > "$temp_dir/unzip.log" 2>&1; then
+  # By a link of a plain name: unzip takes a `[` in the archive's own for a pattern.
+  ln -s -- "$(realpath -- "$target_pptx")" "$temp_dir/deck"
+  if ! (cd -- "$temp_dir" && unzip -q deck -d unzipped > unzip.log 2>&1); then
     unzip_status=1
     warn "Minor archive errors detected during unzip of '$filename'. Extracting what we can."
   fi

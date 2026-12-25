@@ -33,6 +33,13 @@ check "one bad track costs only itself" exits 0 sax -i decks/partly.pptx -o part
 check "and is named" says media3.mp3
 check "the others are there" test "$(find part -name '*.mp3' | wc -l)" = 3
 
+# unzip takes [12] for a pattern
+mkdir brackets
+cp "decks/A talk.pptx" "brackets/Talk [12].pptx"
+(cd silent && zip -qr "../brackets/Talk 1.pptx" ppt)
+check "brackets in a name" exits 0 sax -i "brackets/Talk [12].pptx" -o brackets/out
+check "are no pattern" test "$(find brackets/out -name '*.mp3' | wc -l)" = 3
+
 echo no > broken.pptx
 check "a file that is no archive fails" exits 1 sax -i broken.pptx -o broken
 check "an unknown format" exits 1 sax -i decks -a ogg

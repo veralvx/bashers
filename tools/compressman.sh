@@ -579,6 +579,23 @@ sevenzip() { # resolve the 7-Zip binary once
   return 1
 }
 
+# unzip takes the archive's own name for a pattern where it has a * ? or [, and
+# reads whichever file matches first: `Game [b1].zip` is also `Game b.zip`. Each
+# becomes a class of itself. Only the last component is a pattern.
+zip_name() { # $1 path
+  local p=$1 b
+  if [[ $p == *[*?[]* ]]; then
+    b=${p##*/}
+    p=${p:0:${#p}-${#b}}
+    b=${b//\\/\\\\}
+    b=${b//\[/\[\[\]}
+    b=${b//\*/\[\*\]}
+    b=${b//\?/\[\?\]}
+    p+=$b
+  fi
+  printf '%s' "$p"
+}
+
 archive_tool_check() { # $1 kind -> die if the tool for it is missing
   case $1 in
     zip) command -v unzip > /dev/null 2>&1 || die "unzip is required for .zip archives" ;;
@@ -595,10 +612,10 @@ archive_list() { # $1 path
   local kind
   kind=$(archive_kind "$1")
   case $kind in
-    zip) unzip -Z1 "$1" < /dev/null ;;
+    zip) unzip -Z1 "$(zip_name "$1")" < /dev/null ;;
     7z)
       # -slt: one block per entry; directories carry "Folder = +"
-      "$SEVENZIP" l -slt -ba -- "$1" < /dev/null | awk '
+      "$SEVENZIP" l -spd -slt -ba -- "$1" < /dev/null | awk '
                 /^Path = / { p = substr($0, 8) }
                 /^Folder = \+/ { d = 1 }
                 /^Attributes = D/ { d = 1 }
@@ -610,6 +627,10 @@ archive_list() { # $1 path
       # RAR n, volume" marks a multi-volume set, which is refused: deleting this
       # one volume would break the set.
       local lt
+      if [[ ${1##*/} == *[*?]* ]]; then
+        printf 'unrar would take this name for a pattern; rename the file\n' >&2
+        return 1
+      fi
       lt=$(unrar lt -- "$1" < /dev/null) || return 1
       if grep -qE '^Details:.*volume' <<< "$lt"; then
         printf 'multi-volume RAR sets are not supported; extract by hand\n' >&2
@@ -630,8 +651,8 @@ archive_size() { # $1 path
   local kind n c
   kind=$(archive_kind "$1")
   case $kind in
-    zip) unzip -Zt "$1" < /dev/null | sed -n 's/.*, \([0-9][0-9]*\) bytes uncompressed.*/\1/p' ;;
-    7z) "$SEVENZIP" l -slt -ba -- "$1" < /dev/null | awk -F' = ' '/^Size = /{s+=$2} END{printf "%.0f", s}' ;;
+    zip) unzip -Zt "$(zip_name "$1")" < /dev/null | sed -n 's/.*, \([0-9][0-9]*\) bytes uncompressed.*/\1/p' ;;
+    7z) "$SEVENZIP" l -spd -slt -ba -- "$1" < /dev/null | awk -F' = ' '/^Size = /{s+=$2} END{printf "%.0f", s}' ;;
     rar) unrar lt -- "$1" < /dev/null | awk '/^ *Size: /{s+=$2} END{printf "%.0f", s}' ;;
     tar) tar -tvf "$1" < /dev/null | awk '{s+=$3} END{printf "%.0f", s}' ;;
     xz) xz -l --robot -- "$1" < /dev/null | awk -F'\t' '$1=="totals"{printf "%.0f", $5}' ;;
@@ -652,8 +673,8 @@ archive_extract() { # $1 path, $2 dir, $3 log file
   local kind
   kind=$(archive_kind "$1")
   case $kind in
-    zip) unzip -q -o -j "$1" -d "$2" > "$3" 2>&1 < /dev/null ;;
-    7z) "$SEVENZIP" e -y -bd -bso0 -o"$2" -- "$1" > "$3" 2>&1 < /dev/null ;;
+    zip) unzip -q -o -j "$(zip_name "$1")" -d "$2" > "$3" 2>&1 < /dev/null ;;
+    7z) "$SEVENZIP" e -spd -y -bd -bso0 -o"$2" -- "$1" > "$3" 2>&1 < /dev/null ;;
     rar) unrar e -o+ -y -idq -- "$1" "$2/" > "$3" 2>&1 < /dev/null ;;
     tar) tar -xf "$1" -C "$2" --no-same-owner > "$3" 2>&1 < /dev/null ;;
     gz) gzip -dc -- "$1" > "$2/$(stream_member "$1")" 2> "$3" < /dev/null ;;
@@ -680,8 +701,8 @@ archive_peek() { # $1 path, $2 member, $3 outfile, $4 uncompressed size, $5 byte
   local kind got
   kind=$(archive_kind "$1")
   case $kind in
-    zip) unzip -p "$1" "$(zip_escape "$2")" 2> /dev/null < /dev/null | head -c "$5" > "$3" || : ;;
-    7z) "$SEVENZIP" e -so -bd -- "$1" "$2" 2> /dev/null < /dev/null | head -c "$5" > "$3" || : ;;
+    zip) unzip -p "$(zip_name "$1")" "$(zip_escape "$2")" 2> /dev/null < /dev/null | head -c "$5" > "$3" || : ;;
+    7z) "$SEVENZIP" e -spd -so -bd -- "$1" "$2" 2> /dev/null < /dev/null | head -c "$5" > "$3" || : ;;
     rar) unrar p -inul -- "$1" "$2" 2> /dev/null < /dev/null | head -c "$5" > "$3" || : ;;
     tar) tar -xOf "$1" -- "$2" 2> /dev/null < /dev/null | head -c "$5" > "$3" || : ;;
     gz) gzip -dc -- "$1" 2> /dev/null < /dev/null | head -c "$5" > "$3" || : ;;
@@ -1781,14 +1802,14 @@ zipper_convert() { # $1 input, $2 mode, $3 output (.part), $4 log
   log "  packing ($KIND_LABEL, zip -9)" # the chdman/dolphin converts log their kind the same way
   run_tool zip -q -9 -X -j "$3" "$1" >> "$4" 2>&1
 }
-zipper_verify() { run_tool unzip -tqq "$1"; }
+zipper_verify() { run_tool unzip -tqq "$(zip_name "$1")"; }
 # The source's CRC-32, taken from gzip's trailer so that no new tool is needed
 # (verified equal to zlib's crc32).
 crc32_of() { gzip -1 -c -- "$1" | tail -c8 | od -An -tx4 -N4 | tr -d ' \n'; }
 # The member row of `unzip -v`, found by its shape: the name is the last column
 # and can contain spaces. Our archives hold one member, so the row whose first
 # field is a size and seventh a CRC-32 is it.
-zip_member_row() { unzip -v "$1" 2> /dev/null | awk '!d && $1 ~ /^[0-9]+$/ && $7 ~ /^[0-9a-fA-F]{8}$/ { print $1, tolower($7); d=1 }'; }
+zip_member_row() { unzip -v "$(zip_name "$1")" 2> /dev/null | awk '!d && $1 ~ /^[0-9]+$/ && $7 ~ /^[0-9a-fA-F]{8}$/ { print $1, tolower($7); d=1 }'; }
 zipper_crosscheck() { # $1 input, $2 mode, $3 expect (bytes), $4 output (.part)
   local want have size
   want=$(crc32_of "$1")
@@ -1805,7 +1826,7 @@ zipper_crosscheck() { # $1 input, $2 mode, $3 expect (bytes), $4 output (.part)
 # reverse: a single-member zip back to the ROM under the member's own name
 zipper_decompress_classify() { # $1 file -> "rom", or fails
   [[ $(hex_at "$1" 0 4) == 504b0304 ]] || return 1
-  (($(unzip -Z1 "$1" 2> /dev/null | grep -c .) == 1)) || return 1 # exactly one member
+  (($(unzip -Z1 "$(zip_name "$1")" 2> /dev/null | grep -c .) == 1)) || return 1 # exactly one member
   printf rom
 }
 # The member keeps its own extension but takes the stem the caller resolved:
@@ -1813,22 +1834,22 @@ zipper_decompress_classify() { # $1 file -> "rom", or fails
 # about.
 zipper_decompress_primary() { # $1 file, $2 kind, $3 stem -> "<stem>.<member ext>"
   local m
-  m=$(unzip -Z1 "$1" 2> /dev/null | head -n1)
+  m=$(unzip -Z1 "$(zip_name "$1")" 2> /dev/null | head -n1)
   printf '%s.%s' "$3" "${m##*.}"
 }
-zipper_decompress_size() { unzip -l "$1" 2> /dev/null | awk 'END { print $1 }'; }
-zipper_decompress_verify() { run_tool unzip -tqq "$1"; }
+zipper_decompress_size() { unzip -l "$(zip_name "$1")" 2> /dev/null | awk 'END { print $1 }'; }
+zipper_decompress_verify() { run_tool unzip -tqq "$(zip_name "$1")"; }
 zipper_decompress() { # $1 file, $2 kind, $3 work dir, $4 stem -> DECOMP_OUTS
   local m want
-  m=$(unzip -Z1 "$1" 2> /dev/null | head -n1) || return 1
-  run_tool unzip -q -j "$1" -d "$3" || return 1
+  m=$(unzip -Z1 "$(zip_name "$1")" 2> /dev/null | head -n1) || return 1
+  run_tool unzip -q -j "$(zip_name "$1")" -d "$3" || return 1
   want=$3/$4.${m##*.}
   [[ $3/$m -ef $want ]] || mv -n -- "$3/$m" "$want" || return 1
   DECOMP_OUTS=("$want")
 }
 zipper_decompress_crosscheck() { # $1 file, $2 kind, $3 work dir, $4 stem
   local m want have
-  m=$(unzip -Z1 "$1" | head -n1)
+  m=$(unzip -Z1 "$(zip_name "$1")" | head -n1)
   want=$(zip_member_row "$1" | cut -d' ' -f2)
   have=$(crc32_of "$3/$4.${m##*.}")
   [[ $want == "$have" ]] || {

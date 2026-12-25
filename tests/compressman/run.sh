@@ -2724,5 +2724,37 @@ PY
   assert [ "$RC" = 0 ] && assert [ -s New.bin ] && assert [ ! -e New.chd ] && ok
 }
 
+# unzip takes an archive's name for a pattern: [a1] is a tag of ROM sets, and matches the a of another.
+sel brackets_name_one_archive && {
+  t brackets_name_one_archive
+  $MK dvd right.iso 1000 && $MK dvd wrong.iso 1200
+  zip -q "Game [b1].zip" right.iso && zip -q "Game b.zip" wrong.iso
+  right=$(stat -c %s right.iso)
+  rm right.iso wrong.iso
+  run_con ps2 -p "Game [b1].zip" < /dev/null
+  chd=$(find . -name '*.chd')
+  assert [ "$RC" = 0 ] && assert [ -f "Game b.zip" ] && assert [ "$(chdman info -i "$chd" | sed -n 's/^Logical size: *\([0-9,]*\) bytes/\1/p' | tr -d ,)" = "$right" ] && ok
+}
+
+sel brackets_name_one_archive_back && {
+  t brackets_name_one_archive_back
+  printf right > "T [a1].gb" && printf wrong > "T a.gb"
+  echo "T [a1].gb" | zip -q "T [a1].zip" -@ && zip -q "T a.zip" "T a.gb"
+  rm ./*.gb
+  run_gb --decompress < /dev/null
+  assert [ "$RC" = 0 ] && assert [ "$(cat "T [a1].gb")" = right ] && assert [ "$(cat "T a.gb")" = wrong ] && ok
+}
+
+sel unflushed_output_keeps_source && {
+  t unflushed_output_keeps_source
+  mk_ps1_set "G"
+  mkdir shim
+  printf '#!%s\nexit 1\n' "$SHIM_BASH" > shim/sync
+  chmod +x shim/sync
+  PATH="$PWD/shim:$PATH" "$PS1" > out.txt 2>&1 < /dev/null
+  RC=$?
+  assert [ "$RC" = 1 ] && assert [ -f G.cue ] && assert [ -f "G (Track 1).bin" ] && assert has_output "could not sync" && ok
+}
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))
