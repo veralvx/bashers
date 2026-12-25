@@ -204,9 +204,9 @@ lib.mapAttrs tool {
 // lib.mapAttrs extractor {
   unzip-files = {
     description = "Extract every .7z, .zip and .gz here, each into its own directory";
-    runtimeInputs = [
-      (pkgs.p7zip.override { enableUnfree = true; }) # 7z, with the RAR codec
-      pkgs.coreutils # basename mkdir printf cat
+    runtimeInputs = with pkgs; [
+      p7zip # 7z
+      coreutils # basename mkdir mktemp mv printf cat rm rmdir
     ];
   };
 
@@ -214,7 +214,7 @@ lib.mapAttrs tool {
     description = "Extract every .rar here, each into its own directory";
     runtimeInputs = with pkgs; [
       unrar # upstream's own: the free p7zip has no RAR decoder, and says a .rar is corrupt
-      coreutils # basename mkdir printf cat
+      coreutils # basename mkdir mktemp mv printf cat rm rmdir
     ];
   };
 
@@ -226,7 +226,7 @@ lib.mapAttrs tool {
       bzip2 # .tar.bz2
       xz # .tar.xz
       zstd # .tar.zst
-      coreutils # basename mkdir printf cat
+      coreutils # basename mkdir mktemp mv printf cat rm rmdir
     ];
   };
 }

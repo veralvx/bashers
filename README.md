@@ -47,8 +47,8 @@ or installed, from a flake of yours:
 }
 ```
 
-The overlay builds them on your own nixpkgs. Two dependencies are unfree, and there your nixpkgs has
-to allow them: [docs/packaging.md](docs/packaging.md#the-unfree-ones).
+The overlay builds them on your own nixpkgs. One dependency is unfree, and there your nixpkgs has to
+allow it: [docs/packaging.md](docs/packaging.md#the-unfree-one).
 
 Without Nix, each file of [tools/](tools/) is a script that runs alone, but `unzip-files.sh`, which
 goes by the name it is called under. Its dependencies are the `runtimeInputs` of

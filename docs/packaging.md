@@ -22,14 +22,12 @@ twice. The suites that run the installed commands find what they reach.
 
 `bin2chd`, `compressman`, `clean-caches` and the extractors keep the caller's `PATH` behind their own.
 
-## The unfree ones
+## The unfree one
 
-`unrar` (`compressman`, `unrar-files`) and 7-Zip's RAR codec (`unzip-files`) are unfree. The flake's
-own packages allow these two by name. Through the overlay, your nixpkgs decides:
+`unrar` (`compressman`, `unrar-files`) is unfree. The flake's own packages allow it by name. Through the overlay, your nixpkgs decides:
 
 ```nix
-nixpkgs.config.allowUnfreePredicate =
-  pkg: builtins.elem (lib.getName pkg) [ "unrar" "p7zip" ];
+nixpkgs.config.allowUnfreePredicate = pkg: lib.getName pkg == "unrar";
 ```
 
 ## The systems

@@ -69,6 +69,11 @@ case "${1-}" in
     exit 2
     ;;
 esac
+if (($# > 1)); then
+  printf 'unknown argument: %s\n\n' "$2" >&2
+  usage >&2
+  exit 2
+fi
 
 # WHICH TOOL AM I. basename because the store path is the argv[0] a user never
 # sees; the name is what nix/packages.nix bound this text to.
@@ -130,15 +135,16 @@ target_for() {
 # tool opens the file. `*.tar.*` would otherwise swallow foo.tar.7z and hand a
 # 7z archive to tar, which cannot read it — the tar branch must therefore list
 # the compressors tar itself handles, not every name containing ".tar.".
+# -spd: 7-Zip takes the archive's own name for a pattern, and reads others too.
 verify() {
   case "$1" in
     *.rar) unrar t -idq -- "$1" ;;
-    *.7z | *.zip) 7z t -bso0 -bsp0 -- "$1" > /dev/null ;;
+    *.7z | *.zip) 7z t -spd -bso0 -bsp0 -- "$1" > /dev/null ;;
     *.tar | *.tar.gz | *.tgz | *.tar.bz2 | *.tbz2 | *.tar.xz | *.txz | *.tar.zst)
       # --force-local: a colon in the name would mean a remote host.
       tar --force-local -tf "$1" > /dev/null
       ;;
-    *) 7z t -bso0 -bsp0 -- "$1" > /dev/null ;;
+    *) 7z t -spd -bso0 -bsp0 -- "$1" > /dev/null ;;
   esac
 }
 
@@ -146,13 +152,18 @@ extract() {
   local archive=$1 dir=$2
   case "$archive" in
     *.rar) unrar x -y -idq -- "$archive" "$dir/" ;;
-    *.7z | *.zip) 7z x -bso0 -bsp0 -o"$dir" -- "$archive" ;;
+    *.7z | *.zip) 7z x -spd -bso0 -bsp0 -o"$dir" -- "$archive" ;;
     *.tar | *.tar.gz | *.tgz | *.tar.bz2 | *.tbz2 | *.tar.xz | *.txz | *.tar.zst)
       tar --force-local -xf "$archive" -C "$dir"
       ;;
-    *) 7z x -bso0 -bsp0 -o"$dir" -- "$archive" ;;
+    *) 7z x -spd -bso0 -bsp0 -o"$dir" -- "$archive" ;;
   esac
 }
+
+# Extracted beside its place, and moved there whole: an archive can pass its check
+# and still fail to extract.
+partial=
+trap '[[ -z $partial ]] || rm -rf -- "$partial"' EXIT
 
 status=0
 for archive in "${archives[@]}"; do
@@ -166,6 +177,13 @@ for archive in "${archives[@]}"; do
     continue
   fi
 
+  # unrar has no way to take a name as it is.
+  if [[ $archive == *.rar && $archive == *[*?]* ]]; then
+    printf '%s: SKIP %s -- unrar would take it for a pattern: rename it\n' "$self" "$archive" >&2
+    status=1
+    continue
+  fi
+
   if $dry_run; then
     printf '%s: would extract %s -> %s/\n' "$self" "$archive" "$dir"
     continue
@@ -174,8 +192,12 @@ for archive in "${archives[@]}"; do
   printf '%s: %s -> %s/\n' "$self" "$archive" "$dir"
   # Verification happens BEFORE mkdir so a bad archive leaves nothing behind.
   verify "$archive"
-  mkdir -p -- "$dir"
-  extract "$archive" "$dir"
+  partial=$(mktemp -d "$PWD/.$self.XXXXXX")
+  mkdir "$partial/new"
+  extract "$archive" "$partial/new"
+  mv -T -- "$partial/new" "$dir"
+  rmdir -- "$partial"
+  partial=
 done
 
 exit "$status"

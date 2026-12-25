@@ -14,18 +14,12 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
-      # the two unfree dependencies, by name: unrar (compressman, unrar-files) and the RAR codec
-      # of 7-Zip (unzip-files)
+      # the unfree dependency, by name: compressman and unrar-files use it
       pkgsFor = lib.genAttrs systems (
         system:
         import nixpkgs {
           inherit system;
-          config.allowUnfreePredicate =
-            pkg:
-            lib.elem (lib.getName pkg) [
-              "unrar"
-              "p7zip"
-            ];
+          config.allowUnfreePredicate = pkg: lib.getName pkg == "unrar";
         }
       );
       forAllSystems = f: lib.mapAttrs (_: f) pkgsFor;

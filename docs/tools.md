@@ -74,8 +74,12 @@ given one document.
 
 One script under three names, as three files would drift apart. It never writes into a directory that
 exists, checks each archive before it creates anything, stops at the first failure, and calls it an
-error when nothing matches. It extracts with paths.
+error when nothing matches. It extracts with paths, into a hidden directory beside the final one,
+which gets its name once it is whole.
 
 - The outermost extension decides: `foo.tar.7z` is 7-Zip's, not tar's.
 - Only regular files count: extracting `foo.tar.7z` leaves a directory named `foo.tar`.
 - `unrar-files` uses `unrar`: the free 7-Zip cannot read RAR, and says that the archive is corrupt.
+- 7-Zip, unzip and unrar take the archive's own name for a pattern, and read whichever file matches.
+  `-spd` turns that off in 7-Zip; `compressman` and `sax`, which use unzip, escape the name or link
+  to it; unrar has no such way, so a RAR with a `*` or `?` in its name is refused.
