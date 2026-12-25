@@ -35,6 +35,14 @@ check "the input is not overwritten" exits 2 compresspdf in.pdf -o ./in.pdf
 check "a size it cannot read" exits 2 compresspdf in.pdf -t 2XB
 check "no input" exits 2 compresspdf
 
+# Ghostscript makes an empty PDF of what it cannot read.
+echo no > no.pdf
+gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOwnerPassword=a -sUserPassword=b -sOutputFile=locked.pdf page.ps
+for bad in no locked; do
+  check "$bad.pdf cannot be read" exits 1 compresspdf "$bad.pdf"
+  check "$bad.pdf, with a cap" exits 1 compresspdf "$bad.pdf" -t 2
+  check "$bad.pdf gives no output" test ! -e "$bad-compressed.pdf"
+done
 head -c 1000000 in.pdf > cut.pdf
 check "a damaged one is repaired" exits 0 compresspdf cut.pdf
 check "the input is unchanged" test "$(sha256sum < in.pdf)" = "$before"

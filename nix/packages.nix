@@ -90,6 +90,7 @@ lib.mapAttrs tool {
       coreutils
       gawk
       findutils
+      gnugrep
     ];
     inheritPath = false;
   };

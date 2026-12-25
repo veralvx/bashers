@@ -257,14 +257,18 @@ main() {
   local t1="$WORK/t1.pdf"
   local -a gray_pdf=()
   ((grayscale)) && gray_pdf=(-sColorConversionStrategy=Gray -dProcessColorModel=/DeviceGray)
-  gs -q -dNOPAUSE -dBATCH -dSAFER -sDEVICE=pdfwrite \
+  # No -q: it names each page it reads. Of a file it cannot read -- no PDF, or one protected by a
+  # password -- it still makes a PDF, with no page, and for the second exits 0.
+  gs -dNOPAUSE -dBATCH -dSAFER -sDEVICE=pdfwrite \
     -dCompatibilityLevel=1.5 -dPDFSETTINGS=/ebook \
     -dDetectDuplicateImages=true -dCompressFonts=true -dSubsetFonts=true \
     -dDownsampleColorImages=true -dColorImageResolution=150 -dColorImageDownsampleType=/Bicubic \
     -dDownsampleGrayImages=true -dGrayImageResolution=150 -dGrayImageDownsampleType=/Bicubic \
     -dDownsampleMonoImages=true -dMonoImageResolution=300 -dMonoImageDownsampleType=/Subsample \
     "${gray_pdf[@]}" \
-    -sOutputFile="$t1" "$INPUT" > /dev/null 2>&1 || true
+    -sOutputFile="$t1" "$INPUT" > "$WORK/gs.log" 2>&1 || rm -f -- "$t1"
+  grep -q "^Page [0-9]" "$WORK/gs.log" ||
+    fail "ghostscript read no page of '$INPUT': is it a PDF, and without a password?"
 
   local gtext="vector-preserving, text selectable"
   ((grayscale)) && gtext="vector-preserving, grayscale, text selectable"
