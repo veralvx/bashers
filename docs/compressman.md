@@ -12,7 +12,17 @@ only reports. `compressman --help` is the manual. What it rests on:
 - **A cue whose frames cannot be counted keeps its sources**: a `FILE` without a
   `TRACK`, two sector sizes in one file, or a track of an unusual type. chdman
   drops the first, and `chdman verify` compares a CHD with itself. A CHD whose
-  extracted cue is of that kind is kept too.
+  extracted cue is of that kind is kept too, and one with subcode, which a cue
+  cannot hold.
+- **chdman reads a cue's keywords in capitals only.** A `file` line is refused:
+  its bin would not be in the CHD. So is a sheet with no `TRACK`, on which chdman
+  never ends.
+- **An RVZ holds one disc**, so a WBFS of several is refused.
+- **Of a cue, a CHD keeps the tracks and gaps**, and not `CATALOG`, `ISRC`,
+  `FLAGS`, CD-TEXT or an `INDEX` past 01.
+- **An output directory is locked while something is converted into it.** The
+  lock of a run is on the directory it began in, and `-r` there meets another
+  run in a directory inside.
 - **A file a sheet references is never an image of its own**, in any console's
   run. A lone data track converts, verifies and matches its own size, so every
   check passes while the set's audio is orphaned. So `.cue`, `.gdi`, `.ccd`

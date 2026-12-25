@@ -2843,5 +2843,123 @@ sel unflushed_output_keeps_source && {
   assert [ "$RC" = 1 ] && assert [ -f G.cue ] && assert [ -f "G (Track 1).bin" ] && assert has_output "could not sync" && ok
 }
 
+# chdman reads its keywords in capitals only: a file named in another case is not in the CHD.
+sel lower_case_keyword_keeps_bins && {
+  t lower_case_keyword_keeps_bins
+  $MK cd a.bin 300 2
+  head -c 235200 /dev/urandom > b.bin
+  printf 'FILE "a.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\nfile "b.bin" BINARY\n  track 02 AUDIO\n    index 01 00:00:00\n' > G.cue
+  zip -q Z.zip a.bin b.bin G.cue
+  run_ps1 < /dev/null
+  assert [ "$RC" = 1 ] && assert [ -f a.bin ] && assert [ -f b.bin ] && assert [ -f G.cue ] && assert [ -f Z.zip ] &&
+    assert [ -z "$(chds)" ] && assert has_output "in capitals" && ok
+}
+
+# chdman never ends on a sheet of no track.
+sel trackless_cue_is_refused && {
+  t trackless_cue_is_refused
+  $MK cd n.bin 100 2
+  printf 'FILE "n.bin" BINARY\n  TRACK 00 AUDIO\n' > N.cue
+  printf '#!%s\nexec timeout 20 "%s" "$@"\n' "$SHIM_BASH" "$PS1" > run && chmod +x run
+  ./run > out.txt 2>&1 < /dev/null
+  RC=$?
+  assert [ "$RC" = 1 ] && assert [ -f n.bin ] && assert has_output "no TRACK" && ok
+}
+
+sel subcode_chd_stays && {
+  t subcode_chd_stays
+  # extractcd leaves the subcode out: a cue has no place for it
+  head -c $((2448 * 100)) /dev/urandom > s.bin
+  printf 'CD_DA\n\nTRACK AUDIO RW_RAW\nFILE "s.bin" 0 00:01:25\n' > s.toc
+  chdman createcd -c none -i s.toc -o S.chd > /dev/null 2>&1
+  rm s.bin s.toc
+  assert [ "$(chdman info -v -i S.chd | grep -c SUBTYPE:RW_RAW)" = 1 ] || exit
+  run_ps1 --decompress < /dev/null
+  assert [ "$RC" = 0 ] && assert [ -s S.bin ] && assert [ -f S.chd ] && assert has_output "is kept" && ok
+}
+
+sel wii_wbfs_two_discs && {
+  t wii_wbfs_two_discs
+  # an RVZ holds one disc, so the others would go with the file
+  $MKW gc g.iso 1
+  truncate -s 1459978240 g.iso
+  $MKW wbfs "T.wbfs" g.iso
+  printf '\1' | dd of=T.wbfs bs=1 seek=13 conv=notrunc status=none
+  rm g.iso
+  for tool in wit internal; do
+    WII_WBFS_TOOL=$tool run_wii < /dev/null
+    assert [ "$RC" = 1 ] && assert [ -f T.wbfs ] && assert [ ! -e T.rvz ] && assert has_output "holds 2 discs" || exit
+  done
+  ok
+}
+
+# The lock on the games directory does not cover a run on a directory inside it.
+sel busy_output_directory && {
+  t busy_output_directory
+  mkdir sub
+  $MK dvd sub/G.iso 100
+  echo unfinished > sub/G.chd.part
+  exec 8< sub
+  flock 8
+  run_script -r < /dev/null
+  exec 8<&-
+  assert [ "$RC" = 1 ] && assert [ -f sub/G.iso ] && assert [ "$(cat sub/G.chd.part)" = unfinished ] && assert has_output "another" || exit
+  run_script -r < /dev/null
+  assert [ "$RC" = 0 ] && assert [ -f sub/G.chd ] && assert [ ! -e sub/G.iso ] && ok
+}
+
+# The sheet is what makes the next run skip the CHD, so it comes last.
+sel decompress_places_the_sheet_last && {
+  t decompress_places_the_sheet_last
+  $MK cd C.bin 100 2
+  printf 'FILE "C.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n' > C.cue
+  run_script < /dev/null
+  mkdir shim
+  printf '#!%s\nfor a; do :; done\necho "${a##*/}" >> "%s/moves"\nexec %s "$@"\n' "$SHIM_BASH" "$PWD" "$(command -v mv)" > shim/mv
+  chmod +x shim/mv
+  PATH="$PWD/shim:$PATH" run_script --decompress < /dev/null
+  assert [ "$RC" = 0 ] && assert [ "$(tr '\n' , < moves)" = "C.bin,C.cue," ] && ok
+}
+
+sel zip_of_a_non_ascii_name && {
+  t zip_of_a_non_ascii_name
+  $MKROM gb "Pokémon.gb"
+  before=$(sha1sum < "Pokémon.gb")
+  LC_ALL=C run_gb < /dev/null
+  assert [ "$RC" = 0 ] && assert [ ! -e "Pokémon.gb" ] || exit
+  LC_ALL=C run_gb --decompress < /dev/null
+  assert [ "$RC" = 0 ] && assert [ "$(sha1sum < "Pokémon.gb")" = "$before" ] && assert [ ! -e "Pokémon.zip" ] && ok
+}
+
+sel m3u_keeps_what_it_did_not_write && {
+  t m3u_keeps_what_it_did_not_write
+  $MK dvd "P (Disc 1).iso" 30
+  $MK dvd "Q (Disc 1).iso" 30
+  mkdir P Q
+  printf '# mine\nP (Disc 1).chd\nP (Disc 2).pbp\n' > P/P.m3u
+  printf 'Q (Disc 1).cue\r\n' > Q/Q.m3u
+  run_script --m3u < /dev/null
+  assert [ "$RC" = 0 ] && assert [ "$(grep -c . P/P.m3u)" = 3 ] && assert has_output "left as it is" &&
+    assert [ "$(cat Q/Q.m3u)" = "Q (Disc 1).chd" ] && ok
+}
+
+sel decompress_repoints_a_playlist_as_it_was && {
+  t decompress_repoints_a_playlist_as_it_was
+  $MK dvd "R (Disc 1).iso" 30
+  run_script < /dev/null
+  printf 'R (Disc 1).chd\r\nother.chd\r\n' > R.m3u
+  chmod 644 R.m3u
+  run_script --decompress < /dev/null
+  assert [ "$RC" = 0 ] && assert [ "$(tr '\r\n' ';,' < R.m3u)" = "R (Disc 1).iso;,other.chd;," ] && assert [ "$(stat -c %a R.m3u)" = 644 ] && ok
+}
+
+sel validate_dat_quote_and_comma && {
+  t validate_dat_quote_and_comma
+  $MKROM gb 'A "B", C.gb'
+  cp 'A "B", C.gb' x.gb && mkdir dats && mk_dat dats/t.dat "X" x.gb && rm x.gb
+  run_con auto --validate --dat-path dats < /dev/null
+  assert [ "$RC" = 0 ] && assert grep -qE '^A "B", C.gb .* true +found$' out.txt && ok
+}
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 ((FAIL == 0))

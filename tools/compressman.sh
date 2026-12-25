@@ -45,7 +45,9 @@
 #   2. the converter's own verify passes (chdman verify / dolphin-tool verify)
 #   3. an independent lossless cross-check passes:
 #        chdman: CHD logical size (DVD) or frame count (CD) equals the source image. A CD
-#             whose cue does not let the frames be counted is converted, and its sources kept
+#             whose cue does not let the frames be counted is converted, and its sources kept.
+#             A CHD holds the sectors, and of the cue the tracks and gaps: CATALOG, ISRC, FLAGS,
+#             CD-TEXT and an INDEX past 01 go with it (-k keeps the sources)
 #        dolphin: SHA-1 of the source disc equals SHA-1 of the RVZ (dolphin-tool verify -a sha1);
 #             for a WBFS the source is the plain ISO wit rebuilt from it (wit copy --raw is
 #             byte-exact), or the original WBFS as Dolphin reads it for the built-in rebuild
@@ -773,6 +775,7 @@ write_cue() {
 # leave its tracks unowned.
 readonly RE_CUE_FILE_Q='^[[:space:]]*FILE[[:space:]]+"([^"]+)"'
 readonly RE_CUE_FILE_U='^[[:space:]]*FILE[[:space:]]+([^[:space:]"]+)'
+readonly RE_CUE_ANY_TRACK='^[[:space:]]*TRACK[[:space:]]+"?0*[1-9]'
 readonly RE_CUE_TRACK='^[[:space:]]*TRACK[[:space:]]+[0-9]+[[:space:]]+([A-Z0-9/]+)'
 # gdi track line: num lba type sectorsize filename [0]  -> groups: 1 sector size, 3 quoted name, 4 bare name
 readonly RE_GDI_LINE='^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+([0-9]+)[[:space:]]+("([^"]+)"|([^[:space:]]+))'
@@ -918,8 +921,8 @@ note_owned() { # $1 file
 # image described as MODE1/2048 into garbage.
 CUE_EXPECTED_FRAMES=''
 parse_cue() {
-  local cue=$1 dir line frames=0 ss='' skip=0 sz i first_ss='' who
-  local -a secsz=()
+  local cue=$1 dir line frames=0 ss='' skip=0 sz i first_ss='' who tracks=0
+  local -a secsz=() named
   CUE_FILES=()
   CUE_EXPECTED_FRAMES=''
   dir=$(dirname -- "$cue")
@@ -927,6 +930,7 @@ parse_cue() {
   while IFS= read -r line || [[ -n $line ]]; do
     line=${line%$'\r'}
     line=${line#$'\xef\xbb\xbf'}
+    if [[ $line =~ $RE_CUE_ANY_TRACK ]]; then tracks=1; fi
     if [[ $line =~ $RE_CUE_FILE_Q || $line =~ $RE_CUE_FILE_U ]]; then
       if [[ ${BASH_REMATCH[1]} == */* || ${BASH_REMATCH[1]} == *\\* ]]; then
         err "$who references a path, not a bare filename: ${BASH_REMATCH[1]}"
@@ -955,6 +959,17 @@ parse_cue() {
   done < "$cue"
   ((${#CUE_FILES[@]})) || {
     err "$who has no FILE entries"
+    return 1
+  }
+  ((tracks)) || {
+    err "$who has no TRACK, on which chdman never ends"
+    return 1
+  }
+  # What is deleted is what cue_refs finds, in any case; chdman reads capitals only.
+  named=("${CUE_FILES[@]}")
+  cue_refs "$cue"
+  [[ "${CUE_FILES[*]@Q}" == "${named[*]@Q}" ]] || {
+    err "$who has a FILE that is not in capitals, which chdman passes over: write it so"
     return 1
   }
   for i in "${!CUE_FILES[@]}"; do
@@ -1259,7 +1274,11 @@ chdman_decompress() { # $1 file, $2 kind, $3 work dir, $4 stem -> DECOMP_OUTS
 # bound, not a re-hash: a DVD image must be exactly the logical size; a CD or
 # GD-ROM sheet must reference what was extracted, with the CHD's frame count.
 chdman_decompress_crosscheck() { # $1 file, $2 kind, $3 work dir, $4 stem
-  local want have
+  local want have info
+  if [[ $2 != dvd ]]; then # a sheet has no place for subcode, and extractcd leaves it out
+    info=$(chdman info -v -i "$1" 2> /dev/null) || return 1
+    if grep -o 'SUBTYPE:[A-Z_]*' <<< "$info" | grep -qvx 'SUBTYPE:NONE'; then UNCOUNTED=1; fi
+  fi
   case $2 in
     dvd)
       want=$(chdman_decompress_size "$1")
@@ -1689,7 +1708,19 @@ declare -a WBFS_PARTS=() # set by wbfs_to_iso for wbfs_copy_range
 dolphin_prepare() { # $1 item path, $2 work dir
   CONV_INPUT=$1 CONV_MODE=disc CONV_EXPECT=$1
   [[ $KIND_LABEL == wbfs ]] || return 0
-  local iso logf=$2/.wbfs.log
+  local iso logf=$2/.wbfs.log hd used
+  # The header sector is the disc table from its 13th byte, one a disc. An RVZ holds
+  # one, so the others would go with the file.
+  hd=$(hex_at "$1" 8 1)
+  [[ $hd =~ ^(09|0a|0b|0c)$ ]] || {
+    err "${1#./}: the WBFS header is damaged"
+    return 1
+  }
+  used=$(hex_at "$1" 12 $(((1 << 16#$hd) - 12)) | fold -w2 | grep -cvx 00) || :
+  ((used == 1)) || {
+    err "${1#./} holds $used discs, not one: extract them with 'wit extract' or 'wwt extract'"
+    return 1
+  }
   iso=$2/$(stem_of "$1").plain.iso
   rm -f -- "$iso"
   if [[ $WBFS_TOOL == wit ]]; then
@@ -1848,10 +1879,14 @@ zipper_decompress_size() { unzip -l "$(zip_name "$1")" 2> /dev/null | awk 'END {
 zipper_decompress_verify() { run_tool unzip -tqq "$(zip_name "$1")"; }
 zipper_decompress() { # $1 file, $2 kind, $3 work dir, $4 stem -> DECOMP_OUTS
   local m want
+  local -a got
   m=$(unzip -Z1 "$(zip_name "$1")" 2> /dev/null | head -n1) || return 1
-  run_tool unzip -q -j "$(zip_name "$1")" -d "$3" || return 1
+  run_tool unzip -q -j "$(zip_name "$1")" -d "$3/member" || return 1
+  # by what is there: the listing shows a name that is not ASCII with ? in it
+  mapfile -d '' got < <(find "$3/member" -type f -print0)
+  ((${#got[@]} == 1)) || return 1
   want=$3/$4.${m##*.}
-  [[ $3/$m -ef $want ]] || mv -n -- "$3/$m" "$want" || return 1
+  mv -n -- "${got[0]}" "$want" || return 1
   DECOMP_OUTS=("$want")
 }
 zipper_decompress_crosscheck() { # $1 file, $2 kind, $3 work dir, $4 stem
@@ -2151,6 +2186,19 @@ group_dir_for() { # $1 dir, $2 base
   if [[ ${1##*/} == "$2" ]]; then printf '%s' "$1"; else printf '%s/%s' "$1" "$2"; fi
 }
 
+# Whether a playlist can be written anew: each line of it is a disc of the new one, in whatever
+# format it was, or there is none.
+m3u_is_ours() { # $1 playlist, $2 the new one: a sort key, a tab and a name a line
+  local line name
+  local -A discs=()
+  [[ -e $1 ]] || return 0
+  while IFS=$'\t' read -r _ name; do [[ -z $name ]] || discs[$(stem_of "$name")]=1; done <<< "$2"
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
+    [[ -z $line || -n ${discs[$(stem_of "$line")]:-} ]] || return 1
+  done < "$1"
+}
+
 # Post-pass: gather every output that carries a disc token into its game folder
 # and (re)write the playlist there. Nothing leaves the directory tree.
 m3u_pass() {
@@ -2248,6 +2296,10 @@ m3u_pass() {
       M3U_ERRORS=$((M3U_ERRORS + 1))
       continue
     fi
+    if ! m3u_is_ours "$gdir/$stem.m3u" "$list"; then
+      warn "m3u: ${gdir#./}/$stem.m3u has lines that are no disc of this set; left as it is"
+      continue
+    fi
     tmp=$gdir/.$stem.m3u.part
     if printf '%s' "$list" | sort -t $'\t' -k1,1n | cut -f2- > "$tmp" && mv -f -- "$tmp" "$gdir/$stem.m3u"; then
       M3U_FILES+=("$gdir/$stem.m3u")
@@ -2267,6 +2319,20 @@ m3u_pass() {
 # convert_and_publish OUT WORKDIR DESC INPUT MODE EXPECT
 # On success the verified output is at OUT and the function returns 0.
 convert_and_publish() {
+  local dir busy rc=0
+  dir=$(dirname -- "$1")
+  # The run's lock is on its own directory; this one meets a run that began in another.
+  exec {busy}< "$dir" || return 1
+  if flock -n "$busy"; then
+    _convert_and_publish "$@" || rc=$?
+  else
+    err "another $SCRIPT_NAME is converting into $dir"
+    rc=1
+  fi
+  exec {busy}<&-
+  return "$rc"
+}
+_convert_and_publish() {
   local out=$1 wdir=$2 desc=$3 input=$4 mode=$5 expect=$6
   local part=$out.part logf=$wdir/.tool.log
 
@@ -2696,7 +2762,7 @@ process_decompress_item() { # $1 = a .chd / .rvz / ...
     return 1
   }
   if ((UNCOUNTED)); then
-    warn "$DESC is kept: a file of the extracted cue has two sector sizes, or a track of an unusual type, so nothing shows that all of it is there"
+    warn "$DESC is kept: it has subcode, which a cue cannot hold, or a file of the extracted cue has two sector sizes or a track of an unusual type, so nothing shows that all of it is there"
     local KEEP=1 # for all that this calls
   fi
   # Every output, not only the primary checked above: a CD also has a .bin.
@@ -2708,7 +2774,8 @@ process_decompress_item() { # $1 = a .chd / .rvz / ...
       return 1
     }
   done
-  for f in "${DECOMP_OUTS[@]}"; do
+  # The first is the one whose presence tells the next run that this is done: it goes last.
+  for f in "${DECOMP_OUTS[@]:1}" "${DECOMP_OUTS[0]}"; do
     dst=$out_dir/${f##*/}
     # Checked on disk, as in convert_and_publish: a skipped mv -n can exit 0.
     { mv -n -- "$f" "$dst" && [[ -f $dst && ! -e $f ]]; } || {
@@ -2747,9 +2814,11 @@ m3u_unpass() { # $1 compressed file, $2 primary output (final path)
   dir=$(dirname -- "$1")
   for m3u in "$dir"/*.m3u; do
     [[ -f $m3u ]] || continue
-    grep -qxF -- "$name" "$m3u" || continue
+    tr -d '\r' < "$m3u" | grep -xF -- "$name" > /dev/null || continue
     tmp=$(mktemp) || return 0
-    if awk -v o="$name" -v n="$new" '$0 == o { print n; next } { print }' "$m3u" > "$tmp" && mv -f -- "$tmp" "$m3u"; then
+    # by ENVIRON: awk -v reads a backslash as an escape
+    if old=$name new=$new awk '{ cr = sub(/\r$/, "") ? "\r" : ""; print ($0 == ENVIRON["old"] ? ENVIRON["new"] : $0) cr }' "$m3u" > "$tmp" &&
+      chmod --reference="$m3u" -- "$tmp" && mv -f -- "$tmp" "$m3u"; then
       log "  m3u: ${m3u#./} now lists ${new}"
     else
       rm -f -- "$tmp"
@@ -3115,7 +3184,7 @@ dat_scan() { # fills DAT_STATUS[absolute path] = found|unused
   while IFS=$'\t' read -r st path; do
     [[ -n $path ]] || continue
     case $st in FOUND) DAT_STATUS[$path]=found ;; UNUSED) DAT_STATUS[$path]=unused ;; esac
-  done < <(gawk -v FPAT='([^,]*)|("[^"]*")' -v OFS='\t' 'NR > 1 { s = $3; p = $4; gsub(/^"|"$/, "", s); gsub(/^"|"$/, "", p); gsub(/""/, "\"", p); print s, p }' "$tmp")
+  done < <(gawk -v FPAT='([^,]*)|("([^"]|"")*")' -v OFS='\t' 'NR > 1 { s = $3; p = $4; gsub(/^"|"$/, "", s); gsub(/^"|"$/, "", p); gsub(/""/, "\"", p); print s, p }' "$tmp")
   rm -f -- "$tmp"
 }
 dat_status_of() { # $1 file (relative) -> found|unused|-
