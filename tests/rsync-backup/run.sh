@@ -80,6 +80,9 @@ HOME=$PWD/link check "however it is reached" unchanged "$home" 2 --prune -t link
 HOME=$PWD/home/ check "however it is written" unchanged "$home" 2 --prune -t home -p A
 mkdir -p up/me
 HOME=$PWD/up/me check "or what holds it" unchanged "$home" 2 --prune -t up -p A
+mkdir a:b
+HOME=$PWD/a:b check "one with a colon" unchanged "$home" 2 --prune -t a:b -p A
+
 # Without HOME, or as root, the user's is still known.
 user_home=$(awk -F: -v uid="$(id -u)" '$3 == uid { print $6 }' /etc/passwd)
 if [ -d "$user_home" ]; then
@@ -120,9 +123,15 @@ cp -p B/b notes && cp -p notes bk/notes && ln bk/notes bk/Notes
 check "an entry under two names" exits 0 rsync-backup --prune -t bk -p notes
 check "is not pruned" test -f bk/notes -a -f bk/Notes
 mkdir -p C && cp -p notes C/Notes
-check "nor is it two backups" exits 1 rsync-backup -t bk -p notes -p C/Notes
+echo newer > C/Notes && echo newer > notes
+check "nor is it two backups" unchanged "one entry" 1 -t bk -p notes -p C/Notes
+check "of which neither is written" test "$(cat bk/notes)" = b
+rm notes
+check "though one is missing" unchanged "one entry" 1 -t bk -p notes -p C/Notes
 mkdir $'A\n' && echo other > $'A\n/a'
 check "a name that ends in a newline is refused" unchanged "newline" 2 -t bk -p $'A\n'
+ln -s $'A\n' ended
+check "through a link too" unchanged "newline" 2 -t bk -p ended
 
 fresh
 exec 8< bk

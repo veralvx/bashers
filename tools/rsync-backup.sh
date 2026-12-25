@@ -140,14 +140,21 @@ die() {
   exit 2
 }
 
+# $(...) drops it, and the backup would be another directory's. readlink adds one.
+refuse_newline() {
+  [[ $(
+    readlink -m -- "$1"
+    printf x
+  ) != *$'\n\nx' ]] || die "a name that ends in a newline is not supported: $1"
+}
+
 # Lists are built by repeating the flag and never split: a filename may contain
 # any byte except NUL and '/'. --paths a,b passes one path whose name contains a
 # comma.
 add_path() {
   local mode=$1 flag=$2 value=$3
   [ -n "$value" ] || die "$flag was given an empty value"
-  # $(...) drops it, and the backup would be another directory's.
-  [[ $value != *$'\n' ]] || die "$flag: a name that ends in a newline is not supported"
+  refuse_newline "$value"
   case "$mode" in
     base) BASE_PATHS+=("$value") ;;
     extra) EXTRA_PATHS+=("$value") ;;
@@ -269,16 +276,17 @@ check_target_sanity() {
   [ "$resolved_target" != "/" ] || die "refusing to back up into /"
   # A home, or what holds one, where --prune would remove it. The users' too:
   # under sudo, HOME is root's.
-  while IFS=: read -r _ _ uid _ _ home _; do
-    if [ -z "$home" ] || { [ "$uid" -gt 0 ] && [ "$uid" -lt 1000 ]; }; then continue; fi
+  local -a homes=("${HOME:-}")
+  while IFS=: read -r _ _ uid _ _ home _ || [ -n "$uid" ]; do
+    [ "$uid" -gt 0 ] && [ "$uid" -lt 1000 ] || homes+=("$home")
+  done < /etc/passwd
+  for home in "${homes[@]}"; do
+    [ -n "$home" ] || continue
     home=$(readlink -m -- "$home")
     case "$home/" in
       "$resolved_target"/*) die "refusing to back up into a home directory, or one that holds it: $home" ;;
     esac
-  done < <(
-    printf '::0:::%s:\n' "${HOME:-}"
-    cat /etc/passwd
-  )
+  done
 
   for src in "${PATHS[@]}"; do
     resolved_src=$(readlink -m -- "$src")
@@ -463,6 +471,7 @@ main() {
   # Resolve before creating, so the refusals below see the real destination
   # even when it does not exist yet. readlink -m does not require existence.
   local resolved_target
+  refuse_newline "$target"
   resolved_target=$(readlink -m -- "$target")
   check_target_sanity "$resolved_target"
 
@@ -525,7 +534,6 @@ main() {
 
   local -a expected=()
   for src in "${PATHS[@]}"; do expected+=("$(pair_name "$src")"); done
-  local -a done_dests=()
 
   for src in "${PATHS[@]}"; do
     if [ "$interrupted" -eq 1 ]; then
@@ -548,10 +556,11 @@ main() {
       continue
     fi
 
-    # A target that ignores case has one entry for `music` and `Music`.
-    for other in ${done_dests[@]+"${done_dests[@]}"}; do
-      if [ "$dest" -ef "$other" ]; then
-        warn "$base: the target takes this name for $(basename -- "$other"), which was just backed up; refusing."
+    # A target that ignores case has one entry for `music` and `Music`. Also when
+    # the other is missing now: this would overwrite its backup.
+    for other in "${expected[@]}"; do
+      if [ "$other" != "$base" ] && [ "$dest" -ef "$resolved_target/$other" ]; then
+        warn "$base: the target has one entry for this name and $other; refusing."
         worst=1
         continue 2
       fi
@@ -600,10 +609,7 @@ main() {
     # refused must not prune. Exit 24 counts: files vanished mid-copy, the rest
     # transferred.
     case "$rc" in
-      0 | 24)
-        synced=$((synced + 1))
-        done_dests+=("$dest")
-        ;;
+      0 | 24) synced=$((synced + 1)) ;;
     esac
 
     case "$rc" in
