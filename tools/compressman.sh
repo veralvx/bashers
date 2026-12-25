@@ -44,7 +44,8 @@
 #   1. the converter exits 0
 #   2. the converter's own verify passes (chdman verify / dolphin-tool verify)
 #   3. an independent lossless cross-check passes:
-#        chdman: CHD logical size (DVD) or frame count (CD) equals the source image
+#        chdman: CHD logical size (DVD) or frame count (CD) equals the source image. A CD
+#             whose cue does not let the frames be counted is converted, and its sources kept
 #        dolphin: SHA-1 of the source disc equals SHA-1 of the RVZ (dolphin-tool verify -a sha1);
 #             for a WBFS the source is the plain ISO wit rebuilt from it (wit copy --raw is
 #             byte-exact), or the original WBFS as Dolphin reads it for the built-in rebuild
@@ -674,7 +675,11 @@ archive_extract() { # $1 path, $2 dir, $3 log file
   kind=$(archive_kind "$1")
   case $kind in
     zip) unzip -q -o -j "$(zip_name "$1")" -d "$2" > "$3" 2>&1 < /dev/null ;;
-    7z) "$SEVENZIP" e -spd -y -bd -bso0 -o"$2" -- "$1" > "$3" 2>&1 < /dev/null ;;
+    7z) # into the current directory: a * in -o would be the archive's name
+      local arc
+      arc=$(realpath -- "$1") || return 1
+      (CDPATH='' cd -- "$2" && "$SEVENZIP" e -spd -y -bd -bso0 -- "$arc") > "$3" 2>&1 < /dev/null
+      ;;
     rar) unrar e -o+ -y -idq -- "$1" "$2/" > "$3" 2>&1 < /dev/null ;;
     tar) tar -xf "$1" -C "$2" --no-same-owner > "$3" 2>&1 < /dev/null ;;
     gz) gzip -dc -- "$1" > "$2/$(stream_member "$1")" 2> "$3" < /dev/null ;;
@@ -983,6 +988,8 @@ parse_cue() {
 }
 
 # Cross-check that the CHD covers exactly the source image.
+# UNCOUNTED: there is nothing to check a CD against (convert_and_publish resets it).
+UNCOUNTED=0
 check_chd_size() { # $1 = chd, $2 = dvd|cd, $3 = expected bytes (dvd) or frames (cd, may be "")
   local chd=$1 kind=$2 expect=$3 info logical frames=0 n
   ((SKIP_SIZECHECK)) && {
@@ -1005,7 +1012,7 @@ check_chd_size() { # $1 = chd, $2 = dvd|cd, $3 = expected bytes (dvd) or frames 
     }
   else
     if [[ -z $expect ]]; then
-      warn "frame-count check skipped (the cue mixes or names unusual track types)"
+      UNCOUNTED=1
       return 0
     fi
     # chdman pads GD-ROM tracks so that the high-density area starts at LBA
@@ -2273,6 +2280,7 @@ convert_and_publish() {
 
   log "  verifying: ${part#./}"
   p_verify "$part" || return 1
+  UNCOUNTED=0
   p_crosscheck "$input" "$mode" "$expect" "$part" || return 1
 
   # mv -n: whether a skipped rename exits 0 or 1 varies by coreutils version
@@ -2313,6 +2321,14 @@ finish_item() { # $1 out, $2 source bytes, $3 stem, $4 sidecar source dir, $5 so
     cleanup_partial
     return 1
   }
+  if ((UNCOUNTED)); then
+    warn "sources kept: a file of the cue has no track, two sector sizes, or a track of an unusual type, so nothing shows that ${out#./} holds all of it"
+    if [[ -n $CUR_WORK ]]; then
+      rm -rf -- "${CUR_WORK:?}"
+      CUR_WORK=
+    fi
+    return 0
+  fi
   # Only now: the record lets a later run delete this source as a duplicate.
   write_src_sidecar "$out" "$@"
   if [[ -n $CUR_WORK ]]; then

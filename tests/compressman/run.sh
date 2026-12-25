@@ -2724,6 +2724,30 @@ PY
   assert [ "$RC" = 0 ] && assert [ -s New.bin ] && assert [ ! -e New.chd ] && ok
 }
 
+# chdman makes no track of a FILE without one, and reads an unknown type as it likes: with no
+# frames to count, nothing shows that the CHD holds the bins.
+sel uncountable_cue_keeps_sources && {
+  t uncountable_cue_keeps_sources
+  $MK cd "g1.bin" 300 2
+  head -c 235200 /dev/urandom > g2.bin
+  printf 'FILE "g1.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\nFILE "g2.bin" BINARY\n' > G.cue
+  run_ps1 < /dev/null
+  assert [ "$RC" = 0 ] && assert [ -f G.chd ] && assert [ -f g1.bin ] && assert [ -f g2.bin ] && assert [ -f G.cue ] &&
+    assert has_output "sources kept" && ok
+}
+
+# In 7z's -o a * is the archive's name, and in unrar's archive a pattern.
+sel star_in_archive_name && {
+  t star_in_archive_name
+  $MK dvd right.iso 1000 && $MK dvd wrong.iso 1200
+  7zz a -bso0 "G * x.7z" right.iso && 7zz a -bso0 "G b x.7z" wrong.iso && $MKR "R*.rar" wrong.iso
+  rm right.iso wrong.iso
+  run_con ps2 -p "G * x.7z" < /dev/null
+  assert [ "$RC" = 0 ] && assert [ "$(find . -name '*.chd' | wc -l)" = 1 ] && assert [ -f "G b x.7z" ] && assert [ ! -e "G * x.7z" ] || exit
+  run_con ps2 -p "R*.rar" < /dev/null
+  assert [ "$RC" = 1 ] && assert [ -f "R*.rar" ] && assert has_output "rename the file" && ok
+}
+
 # unzip takes an archive's name for a pattern: [a1] is a tag of ROM sets, and matches the a of another.
 sel brackets_name_one_archive && {
   t brackets_name_one_archive
