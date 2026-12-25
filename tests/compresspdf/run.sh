@@ -63,6 +63,12 @@ check "is no larger" test "$(size tiny-compressed.pdf)" -le "$(size tiny.pdf)"
 check "the input is unchanged" test "$(sha256sum < in.pdf)" = "$before"
 check "no workspace is left" test -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'compresspdf.*')"
 
+for name in @x.pdf %x.pdf -x.pdf; do
+  cp tiny.pdf "./$name"
+  check "a file named $name" exits 0 compresspdf -- "$name"
+  check "gives its PDF" test -s "./${name%.pdf}-compressed.pdf"
+done
+
 mkdir -p tmp/compresspdf.{d,abcdef,ghijkl}
 echo mine > tmp/compresspdf.d/notes
 echo $$ > tmp/compresspdf.abcdef/.pid

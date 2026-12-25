@@ -172,7 +172,7 @@ main() {
   ((${#pos[@]} >= 1)) || die "no input PDF given"
   ((${#pos[@]} == 1)) || die "expected one input file, got ${#pos[@]}: ${pos[*]}"
   INPUT=${pos[0]}
-  [[ $INPUT == -* ]] && INPUT=./$INPUT # a leading '-' would look like an option to gs
+  [[ $INPUT == [-@%]* ]] && INPUT=./$INPUT # to gs: an option, a file of arguments, a device
   [[ -f $INPUT ]] || die "input file not found: $INPUT"
   [[ -r $INPUT ]] || die "input file not readable: $INPUT"
   command -v gs > /dev/null 2>&1 || fail "ghostscript (gs) not found on PATH"

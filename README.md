@@ -31,7 +31,7 @@ With [Nix](https://nixos.org/download/) and its flakes, one at a time:
 
 ```sh
 nix run github:veralvx/bashers#timer -- 25m --background
-nix run github:veralvx/bashers#compresspdf -- scan.pdf --target 2MB
+nix run github:veralvx/bashers#compresspdf -- scan.pdf --target-size 2MB
 ```
 
 or installed, from a flake of yours:
