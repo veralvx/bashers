@@ -548,7 +548,10 @@ main() {
   case $ACTION in
     help) usage ;;
     list) list_timers ;;
-    kill) kill_one "$KILL_ID" || die "no timer with id $KILL_ID" ;;
+    kill)
+      ensure_state_dir
+      kill_one "$KILL_ID" || die "no timer with id $KILL_ID"
+      ;;
     kill-all) kill_all ;;
     wait) wait_mode ;;
     run)

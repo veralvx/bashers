@@ -110,8 +110,10 @@ else
   echo mine > "$WORK/victim/timer/thesis.txt"
   ln -s "$WORK/victim" "$base"
   check "a state directory that is a link is refused" exits 1 timer --list
+  cp "$WORK/victim/timer/thesis.txt" "$WORK/victim/timer/1"
+  check "by --kill" exits 1 timer --kill 1
   check "by --kill-all too" exits 1 timer --kill-all
-  check "and nothing there is deleted" test -f "$WORK/victim/timer/thesis.txt"
+  check "and nothing there is deleted" test -f "$WORK/victim/timer/thesis.txt" -a -f "$WORK/victim/timer/1"
   rm "$base"
   check "one of its own is made" exits 0 timer --list
   check "for this user alone" test "$(stat -c %a "$base")" = 700
