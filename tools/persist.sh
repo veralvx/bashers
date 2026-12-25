@@ -94,9 +94,15 @@ if [[ "$DEV_TYPE" != "disk" && "$DEV_TYPE" != "loop" ]]; then
   die "'$DEV' is a '$DEV_TYPE', not a raw disk. Persistence must be appended to the base block device (e.g., /dev/sdb)."
 fi
 
+# Identity of the target: device number, model, serial, size. Taken when the
+# operator confirms and compared under the lock, so that a replug that
+# reshuffles /dev/sdX names in between is detected.
+device_identity() {
+  lsblk -nrdo 'MAJ:MIN,MODEL,SERIAL,SIZE' -- "$DEV" 2> /dev/null || true
+}
+
 # 2/3. Topology enumeration + the two safety guards, as ONE function so it can
-# run TWICE. flash.sh does exactly this and documents
-# why: the first call is fail-fast UX before the operator is asked anything, the
+# run TWICE. flash.sh does the same, and documents why: the first call is fail-fast UX before the operator is asked anything, the
 # second closes the confirm-to-write TOCTOU window, because a partition can be
 # mounted (by udisks2, by a desktop, by hand) while the prompt sits open. The
 # previous version enumerated ONCE before the prompt and then unmounted from
@@ -116,9 +122,9 @@ inspect_device_topology() {
     read -r node_path node_type _ <<< "$node_entry"
     [[ -n "$node_path" ]] || continue
 
-    # ALLOW-LIST, not block-list (review-caught: this was
-    # `lvm|crypt|raid*|mpath`, which silently passed dm, dmraid, linear,
-    # stratis and anything added upstream later). The only node types a
+    # ALLOW-LIST, not block-list (`lvm|crypt|raid*|mpath` would
+    # silently pass dm, dmraid, linear, stratis and anything added upstream
+    # later). The only node types a
     # persistence target may carry are the disk itself, its partitions and
     # loop devices; everything else means an upper block layer is actively
     # consuming this device. flash.sh carries the same allow-list and the
@@ -176,6 +182,7 @@ printf '===========================================================\n'
 if ! { : < /dev/tty; } 2> /dev/null; then
   die "No controlling terminal available (/dev/tty does not open); refusing to repartition without explicit human confirmation."
 fi
+IDENTITY_AT_CONFIRM=$(device_identity)
 read -r -p "Are you sure you want to proceed? (Type 'yes' to continue): " confirmation < /dev/tty || confirmation=""
 
 if [[ "${confirmation:-}" != "yes" ]]; then
@@ -186,6 +193,8 @@ fi
 # Re-inspect under the post-confirmation state: mounts and stacked layers may
 # have appeared while the prompt was open, and DEV_NODES is refreshed for the
 # unmount loop below.
+[[ $(device_identity) == "$IDENTITY_AT_CONFIRM" ]] ||
+  die "'$DEV' is not the disk it was when it was shown: a replug can rename disks. Run it again."
 inspect_device_topology
 
 # --- STEP 1: CREATE PARTITION ---
@@ -217,7 +226,10 @@ for ((i = ${#DEV_NODES[@]} - 1; i >= 0; i--)); do
   done
 done
 
-# Record existing partitions safely
+# Record existing partitions safely, once the kernel has them all: one that it had
+# yet to read would look new below, and be formatted.
+partprobe -- "$DEV" 2> /dev/null || true
+udevadm settle
 OLD_PARTS=$(lsblk -pln -o NAME -- "$DEV")
 
 # Use '--wipe never' to prevent sfdisk from destroying the hybrid iso9660 signature
@@ -231,11 +243,13 @@ udevadm settle
 
 # Identify the newly created partition using strict set subtraction
 CURRENT_PARTS=$(lsblk -pln -o NAME -- "$DEV")
-NEW_PART=$(grep -vxFf <(printf '%s\n' "$OLD_PARTS") <<< "$CURRENT_PARTS" | head -n 1 || true)
+NEW_PART=$(grep -vxFf <(printf '%s\n' "$OLD_PARTS") <<< "$CURRENT_PARTS" || true)
 
 if [[ -z "$NEW_PART" ]]; then
   die "Failed to detect a new partition. Is the drive already full?"
 fi
+[[ $NEW_PART != *$'\n'* ]] ||
+  die "More than one partition appeared on $DEV; not guessing which is the new one: ${NEW_PART//$'\n'/ }"
 
 printf '✅ New partition detected: %s\n' "$NEW_PART"
 

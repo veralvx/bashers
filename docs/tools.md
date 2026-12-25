@@ -35,17 +35,19 @@ what it could read, and exits 0: the log says so, and the tool repeats it as a w
 
 Both take a whole disk and refuse:
 
-- anything but a whole disk or loop device, and a disk that is write-protected or smaller than the
-  image;
-- a disk with anything stacked on it (LUKS, LVM, RAID, device-mapper), or a file system mounted anywhere but where desktops mount removable drives. These are lists of what is allowed: a
-  list of the bad kinds would let the next kind through;
+- anything but a whole disk or loop device;
+- a disk with anything stacked on it (LUKS, LVM, RAID, device-mapper), or a file system mounted
+  anywhere but where desktops mount removable drives. These are lists of what is allowed: a list of
+  the bad kinds would let the next kind through;
 - an answer that does not come from the terminal: it is read from `/dev/tty`, so a pipe cannot
   confirm.
 
-`flash` also refuses a disk with active swap, where `persist` turns that swap off.
+`flash` also refuses a disk that is write-protected, smaller than the image, or in use as swap, where
+`persist` turns that swap off.
 
-The disk is inspected again after the answer, as it can be mounted while the question waits. `flash`
-reads back what it wrote, and compares.
+After the answer the disk is inspected again, as it can be mounted, or replaced by another, while the
+question waits. `flash` reads back what it wrote, and compares. `persist` formats the partition that
+was not there before, and refuses if there are two.
 
 `persist` appends the partition Debian's `live-boot` looks for. Other distributions' live images,
 NixOS's among them, use other mechanisms.
@@ -66,15 +68,15 @@ lines under `$XDG_RUNTIME_DIR/timer` that is parsed and never sourced. It sleeps
 so `--kill` ends it at once: Bash runs a trap only after a command in the foreground returns. The
 countdown is computed from the end time at each tick, so a suspended laptop does not put it out.
 
+The file holds when the process started beside its id. An id alone is used again: after a crash or a
+reboot, `--kill` would end whichever program had it.
+
 The notification never expires on its own. `notify-send --wait` is not used: it blocks its sender.
 
 ## typreview
 
 `typst watch` writes to memory (`/dev/shm`, else the runtime directory), and Zathura shows it. Closing
 the window ends the watcher. It has no `--help`: it prints its usage, and exits 1, when it is not
-The file holds when the process started beside its id. An id alone is used again: after a crash or a
-reboot, `--kill` would end whichever program had it.
-
 given one document.
 
 ## unzip-files, unrar-files, untar-files
