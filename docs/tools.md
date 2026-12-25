@@ -1,0 +1,72 @@
+# Why the tools work as they do
+
+What `--help` does not say, and a change would have to keep. `rsync-backup`, `compressman` and
+`cargo-hash` have a page each.
+
+## bin2chd
+
+The sources are deleted only when the CHD provably replaces them: `createcd` exited 0, `chdman
+verify` passed, the output is not empty, the directory held nothing but the cue and its bins, and
+the CHD is on the disk. The listing that answers the fourth fails closed: if `find` cannot read the
+directory completely, the source stays. Without `--go` it is a dry run.
+
+## compresspdf
+
+It tries what keeps the text first, then, under a size cap that needs it, makes images of the pages.
+`img2pdf` is a declared dependency so that this choice of assembler, and so the output, is always
+the same; `magick` and `convert` are for a script run without the package.
+
+Ghostscript makes an empty PDF of a file it cannot read, and for one protected by a password exits 0
+too. So its log must name a page read before the output counts as one.
+
+## flash and persist
+
+Both take a whole disk and refuse:
+
+- anything but a whole disk or loop device, and a disk that is write-protected or smaller than the
+  image;
+- a disk with anything stacked on it (LUKS, LVM, RAID, device-mapper), active swap, or a file system
+  mounted anywhere but where desktops mount removable drives. These are lists of what is allowed: a
+  list of the bad kinds would let the next kind through;
+- an answer that does not come from the terminal: it is read from `/dev/tty`, so a pipe cannot
+  confirm.
+
+The disk is inspected again after the answer, as it can be mounted while the question waits. `flash`
+reads back what it wrote, and compares.
+
+`persist` appends the partition Debian's `live-boot` looks for. Other distributions' live images,
+NixOS's among them, use other mechanisms.
+
+## sax
+
+LibreOffice only turns the old binary formats into ones that are zip archives; the audio is then
+unpacked from those. A presentation that fails is counted, and the batch goes on. That is why it
+runs without `errexit`.
+
+`ffmpeg-full` is there for its decoders, as a presentation can hold any audio. Its encoders are
+`libmp3lame`, `flac` and `pcm_s16le`: every build of ffmpeg-full has them.
+
+## timer
+
+A background timer is the script itself, started again under `setsid`, with a file of `KEY=VALUE`
+lines under `$XDG_RUNTIME_DIR/timer` that is parsed and never sourced. It sleeps as `sleep N & wait`,
+so `--kill` ends it at once: Bash runs a trap only after a command in the foreground returns. The
+countdown is computed from the end time at each tick, so a suspended laptop does not put it out.
+
+The notification never expires on its own. `notify-send --wait` is not used: it blocks its sender.
+
+## typreview
+
+`typst watch` writes to memory (`/dev/shm`, else the runtime directory), and Zathura shows it. Closing
+the window ends the watcher. It has no `--help`: it prints its usage, and exits 1, when it is not
+given one document.
+
+## unzip-files, unrar-files, untar-files
+
+One script under three names, as three files would drift apart. It never writes into a directory that
+exists, checks each archive before it creates anything, stops at the first failure, and calls it an
+error when nothing matches. It extracts with paths.
+
+- The outermost extension decides: `foo.tar.7z` is 7-Zip's, not tar's.
+- Only regular files count: extracting `foo.tar.7z` leaves a directory named `foo.tar`.
+- `unrar-files` uses `unrar`: the free 7-Zip cannot read RAR, and says that the archive is corrupt.
