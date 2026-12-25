@@ -24,8 +24,12 @@ It tries what keeps the text first, then, under a size cap that needs it, makes 
 `img2pdf` is a declared dependency so that this choice of assembler, and so the output, is always
 the same; `magick` and `convert` are for a script run without the package.
 
+A file that would only grow is copied. Not with `--grayscale`, which asks for another file, nor under
+a size cap.
+
 Ghostscript makes an empty PDF of a file it cannot read, and for one protected by a password exits 0
-too. So its log must name a page read before the output counts as one.
+too. So its log must name a page read before the output counts as one. Of a damaged file it keeps
+what it could read, and exits 0: the log says so, and the tool repeats it as a warning.
 
 ## flash and persist
 

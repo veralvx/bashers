@@ -270,11 +270,21 @@ main() {
   grep -q "^Page [0-9]" "$WORK/gs.log" ||
     fail "ghostscript read no page of '$INPUT': is it a PDF, and without a password?"
 
+  # It repairs what it can, and leaves out the rest.
+  if grep -qE '\*\*\*\* |^GPL Ghostscript .*[Ee]rror' "$WORK/gs.log"; then
+    err "warning: '$INPUT' is damaged: compare the result before you delete it"
+  fi
+
   local gtext="vector-preserving, text selectable"
   ((grayscale)) && gtext="vector-preserving, grayscale, text selectable"
   if [[ -s $t1 ]]; then
     local t1size
     t1size=$(filesize "$t1")
+    if ((target_bytes == 0 && grayscale == 0 && t1size >= insize)); then
+      cp -f -- "$INPUT" "$output" || fail "could not write '$output'"
+      printf '→ %s (%s)  [no smaller when compressed, copied]\n' "$output" "$(human "$insize")"
+      exit 0
+    fi
     if ((target_bytes == 0)) || { [[ $t1size =~ ^[0-9]+$ ]] && ((t1size <= target_bytes)); }; then
       mv -f -- "$t1" "$output" || fail "could not write '$output'"
       printf '→ %s (%s)  [%s]\n' "$output" "$(human "$t1size")" "$gtext"

@@ -44,7 +44,22 @@ for bad in no locked; do
   check "$bad.pdf gives no output" test ! -e "$bad-compressed.pdf"
 done
 head -c 1000000 in.pdf > cut.pdf
-check "a damaged one is repaired" exits 0 compresspdf cut.pdf
+check "a damaged one gives what is left" exits 0 compresspdf cut.pdf
+check "and says that some is not" says damaged
+exits 0 compresspdf in.pdf
+# shellcheck disable=SC2016  # $1 is the inner shell's
+check "a sound one says no such thing" sh -c '! grep -q damaged "$1"' sh "$WORK/.log"
+
+# Smaller already than what Ghostscript makes of it.
+cat > tiny.pdf << 'PDF'
+%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 99 99]>>endobj
+trailer<</Root 1 0 R>>
+PDF
+check "one it would only make larger" exits 0 compresspdf tiny.pdf
+check "is no larger" test "$(size tiny-compressed.pdf)" -le "$(size tiny.pdf)"
 check "the input is unchanged" test "$(sha256sum < in.pdf)" = "$before"
 check "no workspace is left" test -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'compresspdf.*')"
 
