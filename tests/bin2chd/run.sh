@@ -40,6 +40,20 @@ echo mine > mine
 check "a cue at the top" exits 0 "$BIN2CHD" --go
 check "deletes nothing" test -f mine -a -f loose.bin -a -f loose.cue
 
+# A GD-ROM: chdman pads the tracks so that the second area starts at 45000.
+tree gdrom
+mkdir G
+head -c $((2352 * 300)) /dev/urandom > G/1.bin
+head -c $((2352 * 200)) /dev/urandom > G/2.bin
+head -c $((2352 * 400)) /dev/urandom > G/3.bin
+{
+  printf 'REM SINGLE-DENSITY AREA\nFILE "1.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n'
+  printf 'FILE "2.bin" BINARY\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n'
+  printf 'REM HIGH-DENSITY AREA\nFILE "3.bin" BINARY\n  TRACK 03 MODE1/2352\n    INDEX 01 00:00:00\n'
+} > G/g.cue
+check "a GD-ROM" exits 0 "$BIN2CHD" --go
+check "is counted without its padding" test -f g.chd -a ! -e G
+
 # What makes chdman's word not enough.
 tree damaged
 disc cut/G
