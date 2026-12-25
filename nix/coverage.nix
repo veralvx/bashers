@@ -20,9 +20,10 @@ let
       export HOME="$TMPDIR"
       mkdir -p $out shims
       # each command run through kcov, which adds every run of one script to one report
+      # (cloexec: it reads until nothing holds its pipe, and a background timer would, for hours)
       through() { # NAME EXECUTABLE
-        printf '#!%s\nexec kcov --bash-method=DEBUG --include-path=%s %s %s "$@"\n' \
-          "$BASH" "$(readlink -f "$2")" "$out" "$2" > "shims/$1"
+        printf '#!%s\nexec kcov --bash-parser=%s --bash-method=DEBUG --bash-tracefd-cloexec --include-path=%s %s %s "$@"\n' \
+          "$BASH" "$BASH" "$(readlink -f "$2")" "$out" "$2" > "shims/$1"
         chmod +x "shims/$1"
       }
       ${
@@ -54,5 +55,7 @@ pkgs.runCommand "coverage" { nativeBuildInputs = [ pkgs.jq ]; } (
         jq -r '.files[] | [.file, .covered_lines, .total_lines, .percent_covered] | @tsv' "$json"
       done
     done | sed 's|^[^\t]*/||' | sort -u > $out/summary.tsv
+    # a tool of which no line ran was not measured
+    if grep $'\t0\t' $out/summary.tsv; then exit 1; fi
   ''
 )
