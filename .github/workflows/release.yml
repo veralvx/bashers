@@ -5,6 +5,8 @@ name: Release
 on:
   push:
     tags: ["v[0-9]*"]
+  # for a tag whose run failed: choose the tag, not a branch
+  workflow_dispatch:
 
 permissions: {}
 
@@ -12,6 +14,8 @@ jobs:
   release:
     name: GitHub release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.ref_type == 'tag'
     permissions:
       contents: write
     steps:

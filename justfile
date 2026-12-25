@@ -273,7 +273,7 @@ changelog *args:
 # Every step here, in order. No file holds the version: a release is its tag, `v<version>`, and the
 # changelog's section; the first is 0.1.0, whatever the level.
 # The tag makes the GitHub release (release.yml). No tests here: what is released is origin's main,
-# which CI checks.
+# and CI has to have passed on it.
 [doc("Release: just release <major|minor|patch> -- changelog, commit, tag, push")]
 [positional-arguments]
 release level:
@@ -305,6 +305,12 @@ release level:
     fi
     if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
         echo "error: main is not origin/main: push (and let CI pass) or pull first" >&2
+        exit 1
+    fi
+
+    runs="$(gh run list --repo "$repository" --commit "$(git rev-parse HEAD)" --workflow nix.yml --json status,conclusion)"
+    if ! jq --exit-status 'any(.conclusion == "success")' <<< "$runs" > /dev/null; then
+        echo "error: CI (nix.yml) has not passed on this commit: $runs" >&2
         exit 1
     fi
 

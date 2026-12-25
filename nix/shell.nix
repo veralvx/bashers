@@ -4,6 +4,7 @@
 pkgs.mkShell {
   packages = [
     pkgs.just
+    pkgs.gh
     pkgs.jq
     pkgs.shellcheck
     pkgs.shfmt
