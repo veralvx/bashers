@@ -95,6 +95,11 @@ while [ $# -gt 0 ]; do
   case "$1" in
     *=*)
       case "$1" in
+        -p=* | --paths=*)
+          add_name "${1#*=}"
+          shift
+          continue
+          ;;
         -*)
           key=${1%%=*}
           val=${1#*=}
@@ -121,6 +126,10 @@ while [ $# -gt 0 ]; do
       ;;
     -p | --paths)
       [ $# -ge 2 ] || die "$1 needs a value"
+      # Taking `-n` for the name would turn a dry run into a real one.
+      case "$2" in
+        -*) die "$1 needs a value, not the option '$2'; for a directory of that name: $1=$2" ;;
+      esac
       add_name "$2"
       shift 2
       ;;

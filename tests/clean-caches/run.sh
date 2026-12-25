@@ -75,4 +75,9 @@ ln -s "$d/line"$'\n' "$d/ended"
 check "through a link too" exits 2 clean-caches "$d/ended"
 check "and the one without it is left alone" test -d "$d/line/x"
 
+mkdir -p "$d"/option/{build,-x}
+check "an option is no name" exits 2 clean-caches --paths -n "$d/option"
+check "a name that looks like one" exits 0 clean-caches --paths=-x "$d/option"
+check "is removed, and nothing else" test ! -e "$d/option/-x" -a -d "$d/option/build"
+
 finish
