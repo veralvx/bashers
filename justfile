@@ -308,11 +308,12 @@ release level:
         exit 1
     fi
 
-    # The newest run of each workflow. dprint's runs only where its files changed, and a dead link
-    # is not the commit's.
+    # The newest run of each workflow. dprint's runs only where its files changed, a run can be
+    # skipped, and a dead link is not the commit's.
     runs="$(gh run list --repo "$repository" --commit "$(git rev-parse HEAD)" --json workflowName,createdAt,conclusion)"
     if ! jq --exit-status 'map(select(.workflowName != "Links")) | group_by(.workflowName) | map(max_by(.createdAt))
-        | any(.workflowName == "Nix") and all(.conclusion == "success")' <<< "$runs" > /dev/null; then
+        | any(.workflowName == "Nix" and .conclusion == "success")
+            and all(.conclusion == "success" or .conclusion == "skipped")' <<< "$runs" > /dev/null; then
         echo "error: CI has not passed on this commit: $runs" >&2
         exit 1
     fi
