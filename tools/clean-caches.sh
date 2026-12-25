@@ -49,8 +49,8 @@ usage() {
   -q, --quiet            print only the summary.
   -h, --help             this text.
 
-Exit status: 0 finished; 1 something could not be removed; 2 rejected before
-anything was touched.
+Exit status: 0 finished; 1 something could not be read or removed; 2 rejected
+before anything was touched.
 EOF
   exit 0
 }
@@ -178,11 +178,13 @@ fi
 # TAGGED DIRECTORIES, FOUND BY THEIR TAG. -print0 throughout, because a cache
 # path containing a newline is not hypothetical on a machine that has ever
 # unpacked a hostile archive.
+unread=0
 tagged=()
 while IFS= read -r -d '' tag; do
   [ "$(head -c 43 -- "$tag" 2> /dev/null)" = "$CACHEDIR_SIGNATURE" ] || continue
   tagged+=("${tag%/CACHEDIR.TAG}")
-done < <(find "${CHECKED[@]}" ${find_args[@]+"${find_args[@]}"} -type f -name CACHEDIR.TAG -print0 2> /dev/null)
+done < <(find "${CHECKED[@]}" ${find_args[@]+"${find_args[@]}"} -type f -name CACHEDIR.TAG -print0)
+wait "$!" || unread=1 # find has said what
 
 # NAMED DIRECTORIES, if any were asked for. -prune stops the walk descending
 # INTO a match: a node_modules inside a node_modules is already going with its
@@ -196,7 +198,8 @@ if [ "${#NAMES[@]}" -gt 0 ]; then
   done
   while IFS= read -r -d '' d; do
     named+=("$d")
-  done < <(find "${CHECKED[@]}" ${find_args[@]+"${find_args[@]}"} -type d \( "${name_args[@]}" \) -prune -print0 2> /dev/null)
+  done < <(find "${CHECKED[@]}" ${find_args[@]+"${find_args[@]}"} -type d \( "${name_args[@]}" \) -prune -print0)
+  wait "$!" || unread=1
 fi
 
 # DEDUPLICATED, because a directory can be both tagged and named, and removing
@@ -242,7 +245,10 @@ done
 # newline-delimited sort SPLIT one entry into two: the fixture produced a bare
 # "line", a relative path that nothing above validated. Verified before and
 # after with a directory literally named new\nline.
-mapfile -d '' -t sorted < <(printf '%s\0' ${candidates[@]+"${candidates[@]}"} | LC_ALL=C sort -z)
+sorted=()
+if [ "${#candidates[@]}" -gt 0 ]; then # printf prints one empty name for none
+  mapfile -d '' -t sorted < <(printf '%s\0' "${candidates[@]}" | LC_ALL=C sort -z)
+fi
 targets=()
 nested=0
 for d in ${sorted[@]+"${sorted[@]}"}; do
@@ -264,7 +270,7 @@ done
 
 if [ "${#targets[@]}" -eq 0 ]; then
   note "no cache directories found under: ${CHECKED[*]}"
-  exit 0
+  exit "$unread"
 fi
 
 removed=0
@@ -305,4 +311,4 @@ else
   note "$removed removed, $failed failed"
 fi
 
-[ "$failed" -eq 0 ] || exit 1
+[ "$failed" -eq 0 ] && [ "$unread" -eq 0 ] || exit 1
