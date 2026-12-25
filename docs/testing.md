@@ -25,6 +25,16 @@ The `starts` check starts every command with an empty environment.
 Not covered: `sax` on the old binary formats, which start LibreOffice; `timer`'s notification and
 sound; `typreview` in the real Zathura; `cargo-hash` against the real crates.io.
 
+Adding a stub or a fixture:
+
+- A builder has no `/usr` and no `/bin/bash`. A stub that is executed names its interpreter by its
+  resolved path, and calls the real program by the one that `command -v` gave before the stub joined
+  `PATH`.
+- Root ignores a file's mode, and a builder is not root: a fixture that nobody may read passes only
+  for root.
+- A program that the script calls belongs to its package's `runtimeInputs`, not only to the suite's
+  `path`: listed there alone, the suite passes and the package lacks it.
+
 A suite runs outside Nix too, on the scripts, if the programs it needs are on `PATH`:
 
 ```sh
