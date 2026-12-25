@@ -198,7 +198,7 @@ while IFS= read -r -d '' presentation_file; do
     if ! libreoffice --headless \
       -env:UserInstallation="file://$temp_dir/lo_profile" \
       --convert-to pptx --outdir "$temp_dir" "$presentation_file" \
-      > "$temp_dir/lo.log" 2>&1; then
+      > "$temp_dir/lo.log" 2>&1 < /dev/null; then
 
       warn "LibreOffice convert failed for '$filename'. Skipping."
       cat "$temp_dir/lo.log" >&2
@@ -221,12 +221,10 @@ while IFS= read -r -d '' presentation_file; do
   unzip_status=0
   # By a link of a plain name: unzip takes a `[` in the archive's own for a pattern.
   ln -s -- "$(realpath -- "$target_pptx")" "$temp_dir/deck"
-  (cd -- "$temp_dir" && unzip -q deck -d unzipped > unzip.log 2>&1) || unzip_status=$?
-  if ((unzip_status == 1)); then # unzip's warnings: everything was extracted
-    unzip_status=0
-    warn "Minor archive errors detected during unzip of '$filename'."
-  elif ((unzip_status != 0)); then
-    warn "'$filename' is damaged; some of it could not be extracted:"
+  # Of two members of one name it asks which to keep: not from our stdin, the list of presentations.
+  (cd -- "$temp_dir" && unzip -q deck -d unzipped > unzip.log 2>&1 < /dev/null) || unzip_status=$?
+  if ((unzip_status != 0)); then
+    warn "unzip did not extract all of '$filename', or doubts it. Taking what is there:"
     cat "$temp_dir/unzip.log" >&2
   fi
 

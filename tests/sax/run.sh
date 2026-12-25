@@ -66,6 +66,14 @@ printf XXXX | dd of=torn.pptx bs=1 seek=$((at - 30)) conv=notrunc status=none
 check "a damaged archive gives what is left" exits 0 sax -i torn.pptx -o torn
 check "and says that some is not" says "1 partial extraction"
 
+# Two members of one name, of which unzip asks: several decks, as the order is find's.
+(cd deck && cp ppt/media/media1.wav ppt/media/media3.wav && zip -q ../twice.pptx ppt/media/media1.wav ppt/media/media3.wav && rm ppt/media/media3.wav)
+sed -i s/media3.wav/media1.wav/g twice.pptx
+mkdir twice && for n in 1 2 3 4; do cp twice.pptx "twice/twice $n.pptx" && cp "decks/A talk.pptx" "twice/once $n.pptx"; done
+check "a member twice in the archive" exits 0 sax -i twice -o twice-out
+check "is said" says "4 partial extraction"
+check "and costs no other presentation" test "$(find twice-out -mindepth 1 -maxdepth 1 | wc -l)" = 8
+
 mkdir -p hidden/closed && cp "decks/A talk.pptx" hidden && chmod 0 hidden/closed
 if [ -r hidden/closed ]; then
   echo "SKIP a directory that cannot be read: this user reads everything"
