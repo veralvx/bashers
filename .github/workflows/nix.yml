@@ -1,0 +1,66 @@
+# The flake's formatter (`nix fmt`), then its checks (nix/checks.nix): the suites against the built
+# tools, every command started, the format, the shell, the Python, the workflows and the local
+# links -- `just nix`, step by step. Every system is evaluated; x86_64 Linux alone is built, as
+# aarch64's Dolphin and LibreOffice would double each run. The lock as committed: a stale one fails
+# each step. flash and persist run on the disks of a virtual machine, in a job of their own: the
+# runners have KVM.
+name: Nix
+
+on:
+  push:
+    branches: [main]
+  # every pull request, whatever it touches: a path-filtered workflow never reports, and a
+  # required check that never reports blocks the merge
+  pull_request:
+  workflow_dispatch:
+
+# a pull request's newest run cancels its older ones; any other run, a group of its own: every
+# commit on main checked (in a shared group, a pending run gives way to the newest: the default)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  flake-check:
+    name: nix flake check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        # flakes on, and the job's token for GitHub fetches
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+
+      # the formatter's verdict as `nix fmt` gives it: --ci formats, and fails if that changed a
+      # file, as the flake's `format` check fails
+      - name: nix fmt (check)
+        run: nix fmt --no-update-lock-file -- --ci
+
+      - name: Evaluate every system
+        run: nix flake check --no-update-lock-file --no-build --all-systems
+
+      - name: nix flake check
+        run: nix flake check --no-update-lock-file --print-build-logs
+
+  disk-tools:
+    name: flash and persist on real disks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        # its enable_kvm, on by default, opens /dev/kvm to Nix's build users
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+
+      - name: The virtual machine
+        run: nix build --no-update-lock-file --no-link --print-build-logs .#vmTests.x86_64-linux.disk-tools

@@ -1,0 +1,31 @@
+# The links of the files git tracks (`just links`, lychee), online: monthly and on demand, as a page
+# moves or goes with nothing changed here. Pull requests check the local ones alone, offline
+# (nix.yml: the flake's `links` check). The job's token, lychee's alone, so GitHub's links are not
+# rate-limited.
+name: Links
+
+on:
+  schedule:
+    - cron: "17 5 1 * *" # the 1st of each month, 05:17 UTC: off the hour, when GitHub delays runs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  links:
+    name: lychee
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+
+      - name: just links
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: nix develop --no-update-lock-file --command just links
