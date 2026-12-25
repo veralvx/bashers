@@ -198,13 +198,17 @@ main() {
   local wait_status=0
   # Safely capture wait exit status to prevent set -e from instantly aborting the script
   wait -n -p ended_pid "$ZATHURA_PID" "$TYPST_PID" || wait_status=$?
+  local viewer=$ZATHURA_PID watcher=$TYPST_PID
+  # Its id is free for another process now, which cleanup must not signal.
+  [[ "$ended_pid" != "$viewer" ]] || ZATHURA_PID=""
+  [[ "$ended_pid" != "$watcher" ]] || TYPST_PID=""
 
   # 11. Exit Diagnostics
   if [[ -z "$ended_pid" ]]; then
     # Signals are handled directly by INT/TERM traps.
     # This branch catches edge cases like wait -n failing (127).
     printf "\n[Preview Ended] Process supervisor exited (Status: %d).\n" "$wait_status"
-  elif [[ "$ended_pid" == "$ZATHURA_PID" ]]; then
+  elif [[ "$ended_pid" == "$viewer" ]]; then
     if [[ $wait_status -ne 0 ]]; then
       printf "\n[Preview Ended] Zathura exited with error (Exit Code: %d).\n" "$wait_status" >&2
       if [[ -s "$zathura_log" ]]; then
@@ -214,7 +218,7 @@ main() {
     else
       printf "\n[Preview Ended] Zathura viewer closed.\n"
     fi
-  elif [[ "$ended_pid" == "$TYPST_PID" ]]; then
+  elif [[ "$ended_pid" == "$watcher" ]]; then
     printf "\n[Preview Ended] Typst watcher exited unexpectedly (Exit Code: %d).\n" "$wait_status" >&2
   fi
 
