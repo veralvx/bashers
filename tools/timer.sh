@@ -211,6 +211,17 @@ alloc_id() { # echoes a fresh id, file already claimed
   exit 1
 }
 
+# When a process started, in clock ticks since the boot: with its id, which is
+# used again, it names one process. Nothing where there is none.
+started() {
+  local stat
+  { read -r stat < "/proc/$1/stat"; } 2> /dev/null || return 0
+  # the 22nd field, counted after the name, which can hold spaces and brackets
+  read -r -a stat <<< "${stat##*) }"
+  printf '%s' "${stat[19]}"
+}
+running() { [[ -n $R_START && $(started "$R_PID") == "$R_START" ]]; } # after read_state
+
 write_state() { # write_state FILE END DUR PID MODE
   # Atomic: tmp + mv, because two writers exist (the parent records the
   # timer, the detached child rewrites it once to advertise its real pid)
@@ -218,19 +229,20 @@ write_state() { # write_state FILE END DUR PID MODE
   # let a reader see a half-written file and mistake a live timer for a
   # corpse. The tmp name is dotted so the lister's glob never sees it.
   local tmp=${1%/*}/.${1##*/}.tmp
-  printf 'END=%s\nDUR=%s\nPID=%s\nNOTIFY=%s\nBEEP=%s\nMODE=%s\n' \
-    "$2" "$3" "$4" "$NOTIFY" "$BEEP" "$5" > "$tmp"
+  printf 'END=%s\nDUR=%s\nPID=%s\nSTART=%s\nNOTIFY=%s\nBEEP=%s\nMODE=%s\n' \
+    "$2" "$3" "$4" "$(started "$4")" "$NOTIFY" "$BEEP" "$5" > "$tmp"
   mv -f "$tmp" "$1"
 }
 
-read_state() { # read_state FILE — sets R_END R_DUR R_PID R_NOTIFY R_BEEP
-  R_END="" R_DUR="" R_PID="" R_NOTIFY=1 R_BEEP=0
+read_state() { # read_state FILE — sets R_END R_DUR R_PID R_START R_NOTIFY R_BEEP
+  R_END="" R_DUR="" R_PID="" R_START="" R_NOTIFY=1 R_BEEP=0
   local k v
   while IFS='=' read -r k v; do
     case $k in
       END) R_END=$v ;;
       DUR) R_DUR=$v ;;
       PID) R_PID=$v ;;
+      START) R_START=$v ;;
       NOTIFY) R_NOTIFY=$v ;;
       BEEP) R_BEEP=$v ;;
       MODE) : ;; # stored for humans reading the file; nothing parses it yet
@@ -249,7 +261,7 @@ list_timers() {
     id=${f##*/}
     # An EMPTY file is a timer being born: alloc_id claims the name with
     # `: >` a moment before write_state fills it. Skipping (not pruning) it
-    # closes a double race the review traced: a --list landing in that
+    # closes a double race: a --list landing in that
     # window used to remove the claimed id, letting a second start reclaim
     # it and the first overwrite the second's state.
     [[ -s $f ]] || continue
@@ -263,7 +275,7 @@ list_timers() {
     # where 0 means "my own process group").
     [[ $R_PID == 0 ]] && continue
     if [[ ! $R_END =~ ^[0-9]+$ || ! $R_PID =~ ^[0-9]+$ ]] ||
-      ! kill -0 "$R_PID" 2> /dev/null; then
+      ! running; then
       rm -f "$f"
       continue
     fi
@@ -291,7 +303,7 @@ kill_one() { # kill_one ID -> 0 killed, 1 no such timer
   # `kill 0` — TERM to the CALLER'S whole process group — so the
   # placeholder is never signalled: removing the file is enough, and the
   # child (which checks for its file before sleeping) exits on its own.
-  if [[ $R_PID =~ ^[1-9][0-9]*$ ]]; then
+  if [[ $R_PID =~ ^[1-9][0-9]*$ ]] && running; then
     kill "$R_PID" 2> /dev/null || true
   fi
   rm -f "$f"

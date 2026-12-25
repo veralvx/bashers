@@ -52,4 +52,15 @@ timer -n -b 1s > /dev/null
 sleep 2.5
 check "one that ended is not listed" test "$(timer --list)" = "no active timers"
 
+# A state file of a timer that died: its process id is another program's now.
+sleep 60 &
+other=$!
+mkdir -p "$XDG_RUNTIME_DIR/timer"
+printf 'END=%s\nDUR=1h\nPID=%s\nNOTIFY=0\nBEEP=0\nMODE=bg\n' "$(($(date +%s) + 3600))" "$other" > "$XDG_RUNTIME_DIR/timer/1"
+check "it is not listed" test "$(timer --list)" = "no active timers"
+printf 'END=%s\nDUR=1h\nPID=%s\nNOTIFY=0\nBEEP=0\nMODE=bg\n' "$(($(date +%s) + 3600))" "$other" > "$XDG_RUNTIME_DIR/timer/1"
+timer --kill-all > /dev/null
+check "and the other program lives" kill -0 "$other"
+kill "$other"
+
 finish

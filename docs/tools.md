@@ -68,6 +68,9 @@ The notification never expires on its own. `notify-send --wait` is not used: it 
 
 `typst watch` writes to memory (`/dev/shm`, else the runtime directory), and Zathura shows it. Closing
 the window ends the watcher. It has no `--help`: it prints its usage, and exits 1, when it is not
+The file holds when the process started beside its id. An id alone is used again: after a crash or a
+reboot, `--kill` would end whichever program had it.
+
 given one document.
 
 ## unzip-files, unrar-files, untar-files
