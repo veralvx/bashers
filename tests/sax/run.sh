@@ -5,6 +5,8 @@
 # shellcheck source=tests/lib.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/../lib.sh"
 
+# The script itself, for stubs of what it calls.
+script=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../tools" && pwd)/sax.sh
 cd "$WORK"
 export HOME=$WORK
 mkdir -p deck/ppt/media silent/ppt/media decks
@@ -56,6 +58,54 @@ else
   check "a file it cannot place" exits 1 sax -c -i "decks/A talk.pptx" -o full
   check "or a directory" exits 1 sax -i "decks/A talk.pptx" -o full
 fi
+
+# The last file's header is damaged, so unzip leaves that file out.
+(cd deck && zip -qr ../torn.pptx ppt/media/media1.wav && zip -qr ../torn.pptx ppt/media/media2.mp3)
+at=$(LC_ALL=C grep -abo ppt/media/media2.mp3 torn.pptx | head -n 1 | cut -d: -f1)
+printf XXXX | dd of=torn.pptx bs=1 seek=$((at - 30)) conv=notrunc status=none
+check "a damaged archive gives what is left" exits 0 sax -i torn.pptx -o torn
+check "and says that some is not" says "1 partial extraction"
+
+mkdir -p hidden/closed && cp "decks/A talk.pptx" hidden && chmod 0 hidden/closed
+if [ -r hidden/closed ]; then
+  echo "SKIP a directory that cannot be read: this user reads everything"
+else
+  check "a directory it cannot read is a failure" exits 1 sax -i hidden -o hidden-out
+  check "and the others are done" test -d "hidden-out/A talk_audios"
+fi
+chmod 700 hidden/closed
+
+mkdir -p option/-delete && cp "decks/A talk.pptx" option/-delete && echo mine > option/important
+(cd option && exits 0 sax -i -delete -o ../option-out) || true
+check "a directory named as an option of find deletes nothing" test -f option/important
+
+real=$(command -v ffmpeg)
+stub libreoffice <<< 'exit 1'
+# A Ctrl-C, which ffmpeg gets too, and ends as if by itself.
+# shellcheck disable=SC2016  # the stub expands them
+stub ffmpeg <<< 'echo x >> "$HOME/calls"; kill -INT "$PPID"; exit 255'
+PATH="$WORK/stubs:$PATH" check "a Ctrl-C ends the run" exits 130 "$script" -i decks -o stopped
+check "at once" test "$(wc -l < calls)" = 1
+check "with nothing left behind" test -z "$(ls -A stopped)"
+# shellcheck disable=SC2016
+stub ffmpeg <<< 'case "$*" in *concat*) kill -INT "$PPID"; exit 255 ;; esac; exec '"$real"' "$@"'
+PATH="$WORK/stubs:$PATH" check "also while it joins" exits 130 "$script" -c -i "decks/A talk.pptx" -o stopped
+check "with nothing either" test -z "$(ls -A stopped)"
+
+# Another run takes the name while this one is at work.
+stub ffmpeg << STUB
+mkdir -p "\$HOME/race/A talk_audios" && echo theirs > "\$HOME/race/A talk_audios/note"
+echo theirs > "\$HOME/race/A talk.mp3"
+exec $real "\$@"
+STUB
+mkdir race
+PATH="$WORK/stubs:$PATH" check "a name taken meanwhile" exits 0 "$script" -i "decks/A talk.pptx" -o race
+check "is left to the other" test "$(ls "race/A talk_audios")" = note
+check "and the next is taken" test "$(find "race/A talk_audios_1" -name '*.mp3' | wc -l)" = 3
+rm -r race && mkdir race
+PATH="$WORK/stubs:$PATH" check "a file's name too" exits 0 "$script" -c -i "decks/A talk.pptx" -o race
+check "is left to the other" test "$(cat "race/A talk.mp3")" = theirs
+check "and the next is taken" test -s "race/A talk_1.mp3"
 
 echo no > broken.pptx
 check "a file that is no archive fails" exits 1 sax -i broken.pptx -o broken

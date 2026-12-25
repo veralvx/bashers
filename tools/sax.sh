@@ -83,6 +83,7 @@ if [[ -z "$INPUT_TARGET" ]]; then
   exit 1
 fi
 
+[[ $INPUT_TARGET != -* ]] || INPUT_TARGET=./$INPUT_TARGET # find would take it for an option, such as -delete
 if [[ ! -e "$INPUT_TARGET" ]]; then
   err "Input target '$INPUT_TARGET' does not exist."
   exit 1
@@ -122,12 +123,41 @@ MASTER_TEMP=$(mktemp -d) || {
   err "Failed to create temp directory."
   exit 1
 }
-trap 'rm -rf -- "${MASTER_TEMP:?}"' EXIT
+# Beside the output, until they are published.
+audio_temp_dir="" temp_output_audio=""
+trap 'rm -rf -- "${MASTER_TEMP:?}" ${audio_temp_dir:+"$audio_temp_dir"} ${temp_output_audio:+"$temp_output_audio"}' EXIT
+# ffmpeg takes a Ctrl-C and exits as if it had ended: without these, Bash goes on to the next track.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# free_name STEM SUFFIX: the first of STEM SUFFIX, STEM_1 SUFFIX, ... that nothing has
+free_name() {
+  local name=$1$2 i=0
+  while [[ -e $name || -L $name ]]; do name=$1_$((++i))$2; done
+  printf '%s' "$name"
+}
+
+# publish FILE_OR_DIRECTORY: gives it the name $output_target, or the next free one if another run
+# took that meanwhile: a plain mv would replace its file, or go into its directory.
+publish() {
+  while :; do
+    mv -T --no-clobber -- "$1" "$output_target"
+    [[ -e $1 ]] || return 0
+    [[ -e $output_target ]] || return 1
+    output_target=$(free_name "$output_stem" "$output_suffix")
+  done
+}
 
 log "Starting extraction process (Format: $AUDIO_FORMAT)..."
 log "----------------------------------------"
 
 # find does not follow symlinks intentionally to avoid recursive loops
+if ! find "$INPUT_TARGET" -type f \( -iname "*.pptx" -o -iname "*.ppt" -o -iname "*.ppsx" -o -iname "*.pps" -o -iname "*.odp" \) -print0 > "$MASTER_TEMP/presentations"; then
+  err "Part of '$INPUT_TARGET' could not be read: presentations may be missing."
+  ((++failures))
+fi
+
 while IFS= read -r -d '' presentation_file; do
   ((++files_seen))
 
@@ -144,30 +174,13 @@ while IFS= read -r -d '' presentation_file; do
   target_dir_for_audio="${OUTPUT_DIR:-$dir}"
 
   if ((CONCATENATE == 1)); then
-    output_target="$target_dir_for_audio/$base_name.$AUDIO_FORMAT"
-
-    # Handle collision for the file
-    if [[ -e "$output_target" ]]; then
-      counter=1
-      while [[ -e "$target_dir_for_audio/${base_name}_${counter}.$AUDIO_FORMAT" ]]; do
-        ((++counter))
-      done
-      output_target="$target_dir_for_audio/${base_name}_${counter}.$AUDIO_FORMAT"
-      log "  Name collision detected. Target file renamed to: $(basename -- "$output_target")"
-    fi
+    output_stem=$target_dir_for_audio/$base_name output_suffix=.$AUDIO_FORMAT
   else
-    output_target="$target_dir_for_audio/${base_name}_audios"
-
-    # Handle collision for the directory
-    if [[ -e "$output_target" ]]; then
-      counter=1
-      while [[ -e "${output_target}_${counter}" ]]; do
-        ((++counter))
-      done
-      output_target="${output_target}_${counter}"
-      log "  Name collision detected. Target directory renamed to: $(basename -- "$output_target")"
-    fi
+    output_stem=$target_dir_for_audio/${base_name}_audios output_suffix=""
   fi
+  output_target=$(free_name "$output_stem" "$output_suffix")
+  [[ $output_target == "$output_stem$output_suffix" ]] ||
+    log "  Name collision detected. Output renamed to: $(basename -- "$output_target")"
 
   # Per-file work directory uses mktemp to avoid embedding filename
   # characters into paths (matters for LibreOffice's file:// URL).
@@ -208,9 +221,13 @@ while IFS= read -r -d '' presentation_file; do
   unzip_status=0
   # By a link of a plain name: unzip takes a `[` in the archive's own for a pattern.
   ln -s -- "$(realpath -- "$target_pptx")" "$temp_dir/deck"
-  if ! (cd -- "$temp_dir" && unzip -q deck -d unzipped > unzip.log 2>&1); then
-    unzip_status=1
-    warn "Minor archive errors detected during unzip of '$filename'. Extracting what we can."
+  (cd -- "$temp_dir" && unzip -q deck -d unzipped > unzip.log 2>&1) || unzip_status=$?
+  if ((unzip_status == 1)); then # unzip's warnings: everything was extracted
+    unzip_status=0
+    warn "Minor archive errors detected during unzip of '$filename'."
+  elif ((unzip_status != 0)); then
+    warn "'$filename' is damaged; some of it could not be extracted:"
+    cat "$temp_dir/unzip.log" >&2
   fi
 
   # Search the ENTIRE unzipped directory.
@@ -296,6 +313,8 @@ while IFS= read -r -d '' presentation_file; do
       if ((tracks_ok > 0)); then
         if ((tracks_failed > 0)); then
           warn "  ${tracks_failed} of $((tracks_ok + tracks_failed)) track(s) failed in '$filename'; keeping the other ${tracks_ok}."
+        fi
+        if ((tracks_failed > 0 || unzip_status != 0)); then
           ((++partials))
         fi
 
@@ -319,7 +338,7 @@ while IFS= read -r -d '' presentation_file; do
             ((++failures))
           else
             chmod "$(printf %o $((0666 & ~$(umask))))" -- "$temp_output_audio"
-            if mv -- "$temp_output_audio" "$output_target"; then
+            if publish "$temp_output_audio"; then
               log "  ✓ Success."
             else
               ((++failures))
@@ -327,7 +346,7 @@ while IFS= read -r -d '' presentation_file; do
           fi
         else
           # Atomic publish for per-track directories
-          if mv -- "$audio_temp_dir" "$output_target"; then
+          if publish "$audio_temp_dir"; then
             log "  ✓ Success. Audio files saved to: $output_target"
           else
             ((++failures))
@@ -336,8 +355,8 @@ while IFS= read -r -d '' presentation_file; do
       else
         # Nothing usable came out of this presentation: every track either failed
         # or carried no audio. Only the former is an error.
-        if ((tracks_failed > 0)); then
-          warn "All ${tracks_failed} audio track(s) failed for '$filename'. Skipping presentation."
+        if ((tracks_failed > 0 || unzip_status != 0)); then
+          warn "No audio track of '$filename' could be read. Skipping presentation."
           ((++failures))
         else
           log "  Skipping: media found, but none of it carries an audio stream."
@@ -362,7 +381,7 @@ while IFS= read -r -d '' presentation_file; do
   fi
 
   rm -rf -- "$temp_dir"
-done < <(find "$INPUT_TARGET" -type f \( -iname "*.pptx" -o -iname "*.ppt" -o -iname "*.ppsx" -o -iname "*.pps" -o -iname "*.odp" \) -print0)
+done < "$MASTER_TEMP/presentations"
 
 log "----------------------------------------"
 

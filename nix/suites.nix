@@ -41,6 +41,7 @@ in
   rsync-backup = with' tools.rsync-backup.runtimeInputs (installed [ "rsync-backup" ]);
   sax = with' [
     pkgs.ffmpeg-full
+    pkgs.unzip # for the script itself, whose other needs are stubs
     pkgs.zip
   ] (installed [ "sax" ]);
   timer = installed [ "timer" ];

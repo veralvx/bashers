@@ -63,6 +63,12 @@ runs without `errexit`.
 `libmp3lame`, `flac` and `pcm_s16le`: every build of ffmpeg-full has them.
 
 ## timer
+A damaged presentation, or a track that ffmpeg cannot read, costs only itself: the run says so, and
+exits 0 if the presentation gave any audio. A directory that cannot be read is a failure.
+
+The output is made under a name of its own, and gets the final one once it is whole, or the next free
+one: another run can have taken it meanwhile. An interrupted run removes it.
+
 
 A background timer is the script itself, started again under `setsid`, with a file of `KEY=VALUE`
 lines under `$XDG_RUNTIME_DIR/timer` that is parsed and never sourced. It sleeps as `sleep N & wait`,
