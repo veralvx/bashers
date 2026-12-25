@@ -115,7 +115,6 @@ lib.mapAttrs tool {
       gnugrep # grep
       gnused # sed
       gawk # awk -- the chdman info parser
-      file # format sniffing on bare images and archives
       # --validate --dat-path: `igir report` hashes inside zips, CHDs and RVZs, with the chdman on
       # PATH (`extractcd --splitbin`, for which mame-tools 0.264 was too old)
       igir # igir
@@ -153,7 +152,7 @@ lib.mapAttrs tool {
     description = "Mirror a set of paths into a backup directory";
     runtimeInputs = with pkgs; [
       rsync # the transfer and the deletion
-      coreutils # mkdir basename readlink stat rm cksum tr cat
+      coreutils # mkdir basename readlink stat rm cat
       util-linux # flock, for the one-run-per-target lock
       findutils # find, only for --exclude-caches
     ];
@@ -172,7 +171,7 @@ lib.mapAttrs tool {
       libreoffice
       coreutils
       findutils
-      gnused
+      gnused # as gnugrep, for LibreOffice's own launcher
       gnugrep
     ];
     inheritPath = false;
