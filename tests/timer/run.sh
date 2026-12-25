@@ -62,10 +62,19 @@ printf 'END=%s\nDUR=1h\nPID=%s\nNOTIFY=0\nBEEP=0\nMODE=bg\n' "$(($(date +%s) + 3
 timer --kill-all > /dev/null
 printf 'END=%s\nDUR=1h\nPID=%s\nSTART=1\nNOTIFY=0\nBEEP=0\nMODE=bg\n' "$(($(date +%s) + 3600))" "$other" > "$XDG_RUNTIME_DIR/timer/1"
 timer --kill-all > /dev/null
+sleep 0.5 # a signal takes a moment, and Bash another to notice
 check "and the other program lives" kill -0 "$other"
 kill "$other"
 
-# One started before the file held START.
+# One started before the file held START, and another program that only has the word in its arguments.
+touch "$WORK/timer-notes"
+tail -f "$WORK/timer-notes" &
+other=$!
+printf 'END=%s\nDUR=1h\nPID=%s\nNOTIFY=0\nBEEP=0\nMODE=bg\n' "$(($(date +%s) + 3600))" "$other" > "$XDG_RUNTIME_DIR/timer/1"
+timer --kill-all > /dev/null
+sleep 0.5
+check "a program that names a timer lives" kill -0 "$other"
+kill "$other"
 timer -n -b 1h > /dev/null
 sleep 1
 sed -i /^START=/d "$XDG_RUNTIME_DIR/timer/1"

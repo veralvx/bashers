@@ -223,8 +223,8 @@ started() {
 running() { # after read_state
   if [[ -n $R_START ]]; then
     [[ $(started "$R_PID") == "$R_START" ]]
-  else # written before the file held START: by the command's name
-    [[ $(tr '\0' ' ' 2> /dev/null < "/proc/$R_PID/cmdline") == *timer* ]]
+  else # written before the file held START: by the command, alone or after its shell
+    [[ $(tr '\0' ' ' 2> /dev/null < "/proc/$R_PID/cmdline") =~ ^([^ ]*bash )?([^ ]*/)?timer(\.sh)?( |$) ]]
   fi
 } 2> /dev/null
 

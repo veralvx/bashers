@@ -149,8 +149,11 @@ declare -a CHECKED=()
 for root in "${ROOTS[@]}"; do
   [ -e "$root" ] || die "no such path: $root"
   [ -d "$root" ] || die "not a directory: $root"
-  # $(...) drops it, and the directory cleaned would be another.
-  [[ $root != *$'\n' ]] || die "a name that ends in a newline is not supported: $root"
+  # $(...) drops it, and the directory cleaned would be another. readlink adds one.
+  [[ $(
+    readlink -m -- "$root"
+    printf x
+  ) != *$'\n\nx' ]] || die "a name that ends in a newline is not supported: $root"
   resolved=$(readlink -m -- "$root") || die "cannot resolve: $root"
 
   # THE REFUSALS. Each of these is a path where a recursive delete is a

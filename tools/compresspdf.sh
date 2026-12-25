@@ -220,10 +220,11 @@ main() {
   # ---------- workspace + cleanup ----------
   # Reap work dirs orphaned by runs that died with no chance to clean up (SIGKILL, the
   # OOM killer, power loss); the traps below cover every catchable signal. Only those
-  # that hold the process id of a run, which has ended.
+  # that hold the process id of a run, which has ended; and not within the hour, as
+  # another container's process cannot be seen from here.
   local old
   for old in "${TMPDIR:-/tmp}"/compresspdf.??????; do
-    if [[ -s $old/.pid ]] && ! kill -0 "$(< "$old/.pid")" 2> /dev/null; then
+    if [[ -s $old/.pid && -n $(find "$old" -maxdepth 0 -mmin +60) ]] && ! kill -0 "$(< "$old/.pid")" 2> /dev/null; then
       rm -rf -- "$old" 2> /dev/null || true
     fi
   done

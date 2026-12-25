@@ -69,9 +69,11 @@ echo $$ > tmp/compresspdf.abcdef/.pid
 (exit 0) &
 echo $! > tmp/compresspdf.ghijkl/.pid
 wait
-touch -d '2 hours ago' tmp/*
+cp -r tmp/compresspdf.ghijkl tmp/compresspdf.mnopqr
+touch -d '2 hours ago' tmp/compresspdf.{d,abcdef,ghijkl}
 TMPDIR=$PWD/tmp exits 0 compresspdf in.pdf -o reaped.pdf
 check "a workspace whose run died is removed" test ! -e tmp/compresspdf.ghijkl
+check "not one of this hour, whose process another container can hold" test -d tmp/compresspdf.mnopqr
 check "one in use is not" test -d tmp/compresspdf.abcdef
 check "nor a directory of the user's" test -f tmp/compresspdf.d/notes
 

@@ -71,6 +71,8 @@ PATH="$WORK/stubs:$PATH" check "also while it searches" exits 143 "$script" "$d/
 tagged "$d/line/x"
 mkdir "$d/line"$'\n'
 check "a name that ends in a newline is refused" exits 2 clean-caches "$d/line"$'\n'
+ln -s "$d/line"$'\n' "$d/ended"
+check "through a link too" exits 2 clean-caches "$d/ended"
 check "and the one without it is left alone" test -d "$d/line/x"
 
 finish
