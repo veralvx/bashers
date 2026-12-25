@@ -14,9 +14,11 @@ only reports. `compressman --help` is the manual. What it rests on:
   drops the first, and `chdman verify` compares a CHD with itself. A CHD whose
   extracted cue is of that kind is kept too, and one with subcode, which a cue
   cannot hold.
-- **chdman reads a cue's keywords in capitals only.** A `file` line is refused:
-  its bin would not be in the CHD. So is a sheet with no `TRACK`, on which chdman
-  never ends.
+- **chdman reads a cue's keywords in capitals only**, and passes over a `file`,
+  `track` or `pregap`: the bin, or the layout, would be lost. Such a sheet is
+  refused, and one with no `TRACK`, on which chdman never ends.
+- **`--m3u` writes a playlist anew only if all its lines are discs of the set.**
+  In one with other lines it changes those of discs whose file is gone.
 - **An RVZ holds one disc**, so a WBFS of several is refused.
 - **Of a cue, a CHD keeps the tracks and gaps**, and not `CATALOG`, `ISRC`,
   `FLAGS`, CD-TEXT or an `INDEX` past 01.

@@ -2855,6 +2855,18 @@ sel lower_case_keyword_keeps_bins && {
     assert [ -z "$(chds)" ] && assert has_output "in capitals" && ok
 }
 
+# The frames of one bin add up without it, and the layout goes with the cue.
+sel lower_case_track_or_gap_is_refused && {
+  t lower_case_track_or_gap_is_refused
+  $MK cd g.bin 300 2
+  $MK cd p.bin 300 2
+  printf 'FILE "g.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n  track 02 AUDIO\n    index 01 00:02:00\n' > G.cue
+  printf 'FILE "p.bin" BINARY\n  TRACK 01 MODE2/2352\n    Pregap 00:02:00\n    INDEX 01 00:00:00\n' > P.cue
+  run_ps1 < /dev/null
+  assert [ "$RC" = 1 ] && assert [ -f g.bin ] && assert [ -f p.bin ] && assert [ -f G.cue ] && assert [ -f P.cue ] &&
+    assert [ -z "$(chds)" ] && ok
+}
+
 # chdman never ends on a sheet of no track.
 sel trackless_cue_is_refused && {
   t trackless_cue_is_refused
@@ -2864,6 +2876,18 @@ sel trackless_cue_is_refused && {
   ./run > out.txt 2>&1 < /dev/null
   RC=$?
   assert [ "$RC" = 1 ] && assert [ -f n.bin ] && assert has_output "no TRACK" && ok
+}
+
+sel utf16_cue_is_refused && {
+  t utf16_cue_is_refused
+  # Bash drops the zero bytes and sees a sheet; chdman sees none, and never ends
+  $MK cd u.bin 100 2
+  printf 'REM x\nFILE "u.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n' > utf8
+  { printf '\xff\xfe' && tr '\n' '\1' < utf8 | sed 's/./&\x00/g' | tr '\1' '\n'; } > U.cue
+  printf '#!%s\nexec timeout 20 "%s" "$@"\n' "$SHIM_BASH" "$PS1" > run && chmod +x run
+  ./run > out.txt 2>&1 < /dev/null
+  RC=$?
+  assert [ "$RC" = 1 ] && assert [ -f u.bin ] && assert has_output "UTF-16" && ok
 }
 
 sel subcode_chd_stays && {
@@ -2939,8 +2963,40 @@ sel m3u_keeps_what_it_did_not_write && {
   printf '# mine\nP (Disc 1).chd\nP (Disc 2).pbp\n' > P/P.m3u
   printf 'Q (Disc 1).cue\r\n' > Q/Q.m3u
   run_script --m3u < /dev/null
-  assert [ "$RC" = 0 ] && assert [ "$(grep -c . P/P.m3u)" = 3 ] && assert has_output "left as it is" &&
+  assert [ "$RC" = 0 ] && assert [ "$(grep -c . P/P.m3u)" = 3 ] && assert has_output "more in it than the discs" &&
     assert [ "$(cat Q/Q.m3u)" = "Q (Disc 1).chd" ] && ok
+}
+
+sel m3u_points_to_the_new_files && {
+  t m3u_points_to_the_new_files
+  mkdir A C && $MK dvd "A/A (Disc 1).iso" 30 && $MK dvd "A/A (Disc 2).iso" 30 && $MK dvd "B (Disc 1).iso" 30 && $MK dvd "C/C (Disc 1).iso" 30
+  # a line whose name without an extension is empty ended the script
+  printf '# from https://example.org/\r\nA (Disc 1).iso\r\nA (Disc 2).iso\r\n' > A/A.m3u
+  chmod 640 A/A.m3u
+  # one that is ours, of a disc since removed
+  printf 'C (Disc 1).chd\nC (Disc 2).chd\n' > C/C.m3u
+  run_script -r --m3u < /dev/null
+  assert [ "$RC" = 0 ] && assert [ "$(tr '\r\n' ';,' < A/A.m3u)" = "# from https://example.org/;,A (Disc 1).chd;,A (Disc 2).chd;," ] &&
+    assert [ "$(stat -c %a A/A.m3u)" = 640 ] && assert [ "$(cat B/B.m3u)" = "B (Disc 1).chd" ] &&
+    assert [ "$(cat C/C.m3u)" = "C (Disc 1).chd" ] && ok
+}
+
+sel m3u_keeps_comments_labels_and_links && {
+  t m3u_keeps_comments_labels_and_links
+  mkdir D E F G
+  for i in D E F G; do $MK dvd "$i/$i (Disc 1).iso" 30; done
+  printf '# from /old/D (Disc 1).iso\nD (Disc 1).iso\n' > D/D.m3u
+  printf 'E (Disc 1).iso|First' > E/E.m3u
+  printf '# mine\nF (Disc 1).iso\n' > lists && ln -s ../lists F/F.m3u
+  mkdir G/G.m3u
+  run_script -r --m3u < /dev/null
+  assert [ "$(tr '\n' , < D/D.m3u)" = "# from /old/D (Disc 1).iso,D (Disc 1).chd," ] &&
+    assert [ "$(cat E/E.m3u)" = "E (Disc 1).chd|First" ] && assert [ -L F/F.m3u ] &&
+    assert [ "$(tr '\n' , < lists)" = "# mine,F (Disc 1).chd," ] && assert has_output "G/G.m3u cannot be read" && {
+      printf '# mine\nother.chd' > D/D.m3u && touch -d @1 D/D.m3u && rm -r G E F lists
+      run_script -r --m3u < /dev/null
+      assert [ "$(stat -c %Y D/D.m3u)" = 1 ] && ok
+    }
 }
 
 sel decompress_repoints_a_playlist_as_it_was && {

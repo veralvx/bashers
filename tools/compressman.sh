@@ -775,6 +775,7 @@ write_cue() {
 # leave its tracks unowned.
 readonly RE_CUE_FILE_Q='^[[:space:]]*FILE[[:space:]]+"([^"]+)"'
 readonly RE_CUE_FILE_U='^[[:space:]]*FILE[[:space:]]+([^[:space:]"]+)'
+readonly RE_CUE_KEYWORD='^[[:space:]]*([Ff][Ii][Ll][Ee]|[Tt][Rr][Aa][Cc][Kk]|[Ii][Nn][Dd][Ee][Xx]|[Pp][Rr][Ee][Gg][Aa][Pp]|[Pp][Oo][Ss][Tt][Gg][Aa][Pp])[[:space:]]'
 readonly RE_CUE_ANY_TRACK='^[[:space:]]*TRACK[[:space:]]+"?0*[1-9]'
 readonly RE_CUE_TRACK='^[[:space:]]*TRACK[[:space:]]+[0-9]+[[:space:]]+([A-Z0-9/]+)'
 # gdi track line: num lba type sectorsize filename [0]  -> groups: 1 sector size, 3 quoted name, 4 bare name
@@ -922,14 +923,24 @@ note_owned() { # $1 file
 CUE_EXPECTED_FRAMES=''
 parse_cue() {
   local cue=$1 dir line frames=0 ss='' skip=0 sz i first_ss='' who tracks=0
-  local -a secsz=() named
+  local -a secsz=()
   CUE_FILES=()
   CUE_EXPECTED_FRAMES=''
   dir=$(dirname -- "$cue")
   who=${cue##*/}
+  # Bash drops zero bytes, and would see a sheet where chdman sees none and never ends.
+  [[ $(tr -d '\0' < "$cue" | wc -c) == "$(file_size "$cue")" ]] || {
+    err "$who has zero bytes: is it UTF-16? Save it as UTF-8, without a byte order mark"
+    return 1
+  }
   while IFS= read -r line || [[ -n $line ]]; do
     line=${line%$'\r'}
     line=${line#$'\xef\xbb\xbf'}
+    # A file, a track or a gap that chdman passes over would be deleted with the cue.
+    if [[ $line =~ $RE_CUE_KEYWORD && ${BASH_REMATCH[1]} != "${BASH_REMATCH[1]^^}" ]]; then
+      err "$who has '${BASH_REMATCH[1]}' not in capitals, which chdman passes over: write it so"
+      return 1
+    fi
     if [[ $line =~ $RE_CUE_ANY_TRACK ]]; then tracks=1; fi
     if [[ $line =~ $RE_CUE_FILE_Q || $line =~ $RE_CUE_FILE_U ]]; then
       if [[ ${BASH_REMATCH[1]} == */* || ${BASH_REMATCH[1]} == *\\* ]]; then
@@ -963,13 +974,6 @@ parse_cue() {
   }
   ((tracks)) || {
     err "$who has no TRACK, on which chdman never ends"
-    return 1
-  }
-  # What is deleted is what cue_refs finds, in any case; chdman reads capitals only.
-  named=("${CUE_FILES[@]}")
-  cue_refs "$cue"
-  [[ "${CUE_FILES[*]@Q}" == "${named[*]@Q}" ]] || {
-    err "$who has a FILE that is not in capitals, which chdman passes over: write it so"
     return 1
   }
   for i in "${!CUE_FILES[@]}"; do
@@ -1277,7 +1281,7 @@ chdman_decompress_crosscheck() { # $1 file, $2 kind, $3 work dir, $4 stem
   local want have info
   if [[ $2 != dvd ]]; then # a sheet has no place for subcode, and extractcd leaves it out
     info=$(chdman info -v -i "$1" 2> /dev/null) || return 1
-    if grep -o 'SUBTYPE:[A-Z_]*' <<< "$info" | grep -qvx 'SUBTYPE:NONE'; then UNCOUNTED=1; fi
+    [[ $(grep -o 'SUBTYPE:[A-Z_]*' <<< "$info" | sort -u) =~ ^(SUBTYPE:NONE)?$ ]] || UNCOUNTED=1
   fi
   case $2 in
     dvd)
@@ -2186,17 +2190,47 @@ group_dir_for() { # $1 dir, $2 base
   if [[ ${1##*/} == "$2" ]]; then printf '%s' "$1"; else printf '%s/%s' "$1" "$2"; fi
 }
 
-# Whether a playlist can be written anew: each line of it is a disc of the new one, in whatever
-# format it was, or there is none.
-m3u_is_ours() { # $1 playlist, $2 the new one: a sort key, a tab and a name a line
-  local line name
+# What becomes of the playlist that a set already has. Returns 0 if each line of it is a disc of the
+# set, in whatever format, so that the new one can take its place; 2 if it cannot be read. Else
+# M3U_MERGED is the old one, in which only the discs that are gone have their new names, and
+# M3U_CHANGED is 1 if there are any.
+M3U_MERGED='' M3U_CHANGED=0
+m3u_merge() { # $1 playlist, $2 the new one: a sort key, a tab and a name a line, $3 base of the set
+  local line name cr label dir=${1%/*} foreign=0
   local -A discs=()
-  [[ -e $1 ]] || return 0
-  while IFS=$'\t' read -r _ name; do [[ -z $name ]] || discs[$(stem_of "$name")]=1; done <<< "$2"
+  M3U_MERGED='' M3U_CHANGED=0
+  [[ -e $1 || -L $1 ]] || return 0
+  [[ -f $1 && -r $1 ]] || return 2
+  while IFS=$'\t' read -r _ name; do [[ -z $name ]] || discs[$(stem_of "$name")]=$name; done <<< "$2"
   while IFS= read -r line || [[ -n $line ]]; do
+    cr=''
+    [[ $line != *$'\r' ]] || cr=$'\r'
     line=${line%$'\r'}
-    [[ -z $line || -n ${discs[$(stem_of "$line")]:-} ]] || return 1
+    label=''
+    if [[ $line == \#* ]]; then # a comment can end in a disc's name
+      foreign=1
+      M3U_MERGED+=$line$cr$'\n'
+      continue
+    fi
+    if [[ $line == *'|'* ]]; then # RetroArch's label
+      label="|${line#*|}"
+      line=${line%%|*}
+      foreign=1
+    fi
+    name=$(stem_of "$line") # empty for a line that ends in a slash, and no subscript then
+    if [[ -n $name && -n ${discs[$name]:-} ]]; then
+      if [[ ! -e $dir/$line && ! ($line == /* && -e $line) ]]; then
+        line=${discs[$name]}
+        M3U_CHANGED=1
+      fi
+    elif [[ -n $line ]]; then
+      # one that this wrote, of a disc removed since, is no loss
+      [[ $line != */* && $line == *."$OUT_EXT" && ! -e $dir/$line ]] &&
+        disc_set_of "$name" && [[ $SET_BASE == "$3" ]] || foreign=1
+    fi
+    M3U_MERGED+=$line$label$cr$'\n'
   done < "$1"
+  ((! foreign))
 }
 
 # Post-pass: gather every output that carries a disc token into its game folder
@@ -2204,7 +2238,7 @@ m3u_is_ours() { # $1 playlist, $2 the new one: a sort key, a tab and a name a li
 m3u_pass() {
   local -a outs=() keys=()
   local -A groups=()
-  local f dir stem k gdir list tmp side n n_sets=0 n_moved=0
+  local f dir stem k gdir list tmp old side n n_sets=0 n_moved=0
   outs=(./*."$OUT_EXT" "${DRY_OUTS[@]}")
   # discs already sitting in their own game folder (one level down) take part too, so a
   # later disc joins an existing set and the playlist is kept complete
@@ -2296,11 +2330,24 @@ m3u_pass() {
       M3U_ERRORS=$((M3U_ERRORS + 1))
       continue
     fi
-    if ! m3u_is_ours "$gdir/$stem.m3u" "$list"; then
-      warn "m3u: ${gdir#./}/$stem.m3u has lines that are no disc of this set; left as it is"
+    tmp=$gdir/.$stem.m3u.part
+    old=0
+    m3u_merge "$gdir/$stem.m3u" "$list" "$stem" || old=$?
+    if ((old == 2)); then
+      err "m3u: ${gdir#./}/$stem.m3u cannot be read; left as it is"
+      M3U_ERRORS=$((M3U_ERRORS + 1))
+      continue
+    elif ((old)); then
+      warn "m3u: ${gdir#./}/$stem.m3u has more in it than the discs of this set: only the files that are gone get their new names, and no disc is added"
+      ((M3U_CHANGED)) || continue
+      # where a link leads: it can be the user's own
+      if ! { printf '%s' "$M3U_MERGED" > "$tmp" && chmod --reference="$gdir/$stem.m3u" -- "$tmp" && mv -f -- "$tmp" "$(realpath -- "$gdir/$stem.m3u")"; }; then
+        rm -f -- "$tmp"
+        err "m3u: could not write ${gdir#./}/$stem.m3u"
+        M3U_ERRORS=$((M3U_ERRORS + 1))
+      fi
       continue
     fi
-    tmp=$gdir/.$stem.m3u.part
     if printf '%s' "$list" | sort -t $'\t' -k1,1n | cut -f2- > "$tmp" && mv -f -- "$tmp" "$gdir/$stem.m3u"; then
       M3U_FILES+=("$gdir/$stem.m3u")
       n=$(grep -c . -- "$gdir/$stem.m3u" || :)
@@ -3235,7 +3282,7 @@ validate_one() { # $1 file -> V_CONSOLE (or -), V_MAGIC, V_VIA (how it was reach
     zip | 7z | rar)
       V_VIA=archive
       local members primary size
-      if members=$(archive_list "$f" 2> /dev/null) && primary=$(printf '%s\n' "$members" | head -n1) && [[ -n $primary ]]; then
+      if members=$(archive_list "$f" 2> /dev/null) && primary=${members%%$'\n'*} && [[ -n $primary ]]; then
         tmp=$(mktemp "${TMPDIR:-/tmp}/compressman-validate.XXXXXX") || return 0
         # A short member is fine here, so archive_peek's status is ignored.
         archive_peek "$f" "$primary" "$tmp" 0 $((1024 * 1024)) 2> /dev/null || :
