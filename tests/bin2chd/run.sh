@@ -79,6 +79,12 @@ echo save > sheetless/G/save.cue
 check "a cue that names no file" exits 1 timeout 60 "$BIN2CHD" --go
 check "is not given to chdman, which would never end" test -f sheetless/G/save.cue -a -f sheetless/G/g.bin
 
+tree trackless
+disc G
+printf 'FILE "g.bin" BINARY\n  track 01 MODE2/2352\n' > G/g.cue
+check "nor is one with no track" exits 1 timeout 20 "$BIN2CHD" --go
+check "whose bin stays" test -f G/g.bin
+
 # chdman fails in each way it can.
 failing() { # $1 what it does, $2 the stub's script
   tree "failing-$1"

@@ -15,7 +15,8 @@
 # VERIFY AGAINST REDUMP FIRST, because --go deletes the source. chdman verify
 # re-derives the CHD's own SHA1: it proves the file is intact, never that the
 # source dump was good. igir can still check a CHD against the Redump DAT
-# afterwards.
+# afterwards. And a CHD holds the sectors, and of the cue the tracks and gaps:
+# CATALOG, ISRC, FLAGS, CD-TEXT and an INDEX past 01 go with the cue.
 #
 # THE RULE, one sentence: the CHD replaces the DIRECTORY THAT CONTAINS THE CUE,
 # and is written into that directory's parent. That covers both usual
@@ -180,9 +181,9 @@ while IFS= read -r -d '' cue; do
     printf '%s\n' "$(basename -- "$cue")"
     cue_bins "$cue"
   )
-  # Without one, chdman reads the sheet for ever.
-  if ((${#want[@]} < 2)); then
-    warn "FAIL  $base -- the cue names no FILE"
+  # Without both, chdman reads the sheet for ever. It takes capitals only.
+  if ((${#want[@]} < 2)) || ! grep -qE '^[[:space:]]*TRACK[[:space:]]+"?0*[1-9]' -- "$cue"; then
+    warn "FAIL  $base -- the cue names no FILE, or no TRACK"
     failed=$((failed + 1))
     continue
   fi

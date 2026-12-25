@@ -16,7 +16,7 @@ run.
 - A disc whose bins cannot be counted (`WAVE`, two sector sizes in one file) is converted, and kept.
 - What is deleted is the cue and its bins, by name, and then the directory if it is empty: a file that
   appeared during the conversion stays.
-- A cue that names no `FILE` is refused: chdman never ends on one.
+- A cue with no `FILE` or no `TRACK` is refused: chdman never ends on one.
 
 ## compresspdf
 
