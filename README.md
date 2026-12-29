@@ -17,7 +17,7 @@ Command-line tools in Bash for Linux, each packaged with its dependencies by Nix
 | `typreview`                                 | Preview a [Typst](https://typst.app) document in Zathura, recompiled as it changes    |
 | `unzip-files`, `unrar-files`, `untar-files` | Extract every archive in the current directory, each into a directory of its own      |
 
-`<tool> --help` is the manual of each; `typreview` prints its usage when run alone.
+`<tool> --help` is the manual of each.
 [docs/](docs/) says why they work as they do.
 
 **Some of them delete or overwrite.** `flash` rewrites a whole disk, `persist` adds a partition to one, and both ask

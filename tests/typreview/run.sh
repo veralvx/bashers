@@ -35,6 +35,8 @@ echo '#let' > bad.typ
 check "a document that does not compile" exits 1 "$TYPREVIEW" bad.typ
 check "opens no viewer" test ! -e shown
 check "and leaves no directory" test -z "$(leftovers)"
+check "--help" exits 0 "$TYPREVIEW" --help
+check "is the usage" says "Usage: typreview"
 check "no document" exits 1 "$TYPREVIEW"
 check "a document that is not there" exits 1 "$TYPREVIEW" none.typ
 check "two documents" exits 1 "$TYPREVIEW" doc.typ bad.typ

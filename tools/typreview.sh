@@ -74,6 +74,18 @@ trap cleanup EXIT
 trap 'trap - INT; kill -s INT $$' INT
 trap 'trap - TERM; kill -s TERM $$' TERM
 
+usage() {
+  cat << 'USAGE'
+Usage: typreview [--root <path>] [--] <filename.typ>
+
+Preview a Typst document in Zathura, recompiled as it changes.
+
+  --root <path>  the project's root, as typst's own --root: without it, a document can use only
+                 the files of its own directory and below
+  -h, --help     show this help
+USAGE
+}
+
 main() {
   local cmd
   for cmd in typst zathura realpath mktemp; do
@@ -106,6 +118,10 @@ main() {
         shift
         break
         ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
       -*)
         echo "Error: Unknown flag '$1'" >&2
         exit 1
@@ -136,7 +152,7 @@ main() {
   # 2. Guard Clauses
   if [[ -z "$target_file" ]]; then
     echo "Error: No input file specified." >&2
-    echo "Usage: typreview [--root <path>] [--] <filename.typ>" >&2
+    usage >&2
     exit 1
   fi
 

@@ -56,16 +56,14 @@ let
 in
 lib.mapAttrs suite (import ./suites.nix { inherit pkgs tools; })
 // {
-  # every command as a user starts it, its wrapper alone giving it its environment. typreview has
-  # no --help: it says its usage when no document is named.
+  # every command as a user starts it, its wrapper alone giving it its environment
   starts = pkgs.runCommand "starts" { } ''
     failed=0
     for exe in ${lib.escapeShellArgs (map lib.getExe (lib.attrValues tools))}; do
       name=$(basename "$exe")
-      if [ "$name" = typreview ]; then args=() want=1; else args=(--help) want=0; fi
       got=0
-      env -i HOME="$TMPDIR" "$exe" "''${args[@]}" > log 2>&1 || got=$?
-      if [ "$got" = "$want" ] && grep -q "$name" log; then
+      env -i HOME="$TMPDIR" "$exe" --help > log 2>&1 || got=$?
+      if [ "$got" = 0 ] && grep -q "$name" log; then
         echo "PASS $name"
       else
         echo "FAIL $name (exit $got)"
