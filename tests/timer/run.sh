@@ -89,16 +89,32 @@ check "with its process" gone "$pid"
 # Cancelled in the moment before its process has written its id: a setsid that starts it late.
 stub setsid <<< 'sleep 1; exec "$@"'
 script=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../tools" && pwd)/timer.sh
+state=$XDG_RUNTIME_DIR/timer
+# shellcheck disable=SC2329  # `appears` calls them
+starting() { grep -qx PID=0 "$state/1"; }
+# shellcheck disable=SC2329
+writing() { starting && test -e "$state/.1.tmp"; }
+# shellcheck disable=SC2329  # `check` calls it
+appears() {
+  for _ in $(seq 100); do
+    if "$1" 2> /dev/null; then return 0; fi
+    sleep 0.05
+  done
+  return 1
+}
 PATH="$WORK/stubs:$PATH" "$script" -n -b 1h > /dev/null
-check "one that is still starting is cancelled" exits 0 timer --kill 1
+check "one that started slowly is listed at once" test "$(timer --list | wc -l)" = 2
+timer --kill-all > /dev/null
+PATH="$WORK/stubs:$PATH" "$script" -n -b 1h > /dev/null &
+check "one is still starting" appears starting
+check "and is cancelled" exits 0 timer --kill 1
 sleep 2
 check "and does not come back" test "$(timer --list)" = "no active timers"
 rm "$WORK/stubs/setsid"
 # The file as the process has read it already, when it is cancelled.
 stub mv <<< 'sleep 1; exec '"$(command -v mv)"' "$@"'
-PATH="$WORK/stubs:$PATH" "$script" -n -b 1h > /dev/null
-sleep 0.5
-check "its process is there" test -e "$XDG_RUNTIME_DIR/timer/.1.tmp"
+PATH="$WORK/stubs:$PATH" "$script" -n -b 1h > /dev/null &
+check "its process is there" appears writing
 check "nor one that is writing its id" exits 0 timer --kill 1
 sleep 2
 check "comes back" test "$(timer --list)" = "no active timers"
