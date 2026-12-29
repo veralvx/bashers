@@ -2,7 +2,8 @@
 # consumer's nixpkgs, and ShellCheck run in its build. docs/packaging.md says why.
 #
 # `inheritPath = false` drops the caller's PATH, so an undeclared command is not found. The
-# extractors, bin2chd, compressman and clean-caches keep it behind their inputs.
+# extractors, bin2chd, compressman and clean-caches keep it behind their inputs, and typreview does
+# for Zathura, which opens a link with the user's xdg-open and browser.
 #
 # Nothing checks runtimeInputs: a missing entry fails only when the script runs, and only where
 # the caller's PATH lacks it. Each entry names the binaries it brings, as a package's name is often
@@ -195,9 +196,8 @@ lib.mapAttrs tool {
     runtimeInputs = with pkgs; [
       typst
       zathura
-      coreutils
+      coreutils # cat mktemp realpath rm sleep
     ];
-    inheritPath = false;
   };
 }
 // lib.mapAttrs extractor {
