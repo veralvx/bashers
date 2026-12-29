@@ -375,7 +375,14 @@ run_background() { # run_background TOTAL DUR_HUMAN
   end=$((now + $1))
   write_state "$f" "$end" "$2" 0 bg
   setsid "$0" --__wait "$id" > /dev/null 2>&1 < /dev/null &
-  local ends
+  # Until the child has written its pid, --list does not show the timer. A
+  # file that is gone is a timer that rang or was cancelled already.
+  local ends tries
+  for ((tries = 0; tries < 100; tries++)); do
+    read_state "$f" 2> /dev/null || break
+    [[ $R_PID == 0 ]] || break
+    sleep 0.05
+  done
   ends=$(ends_at "$now" "$end")
   printf 'timer %s started in the background — %s, ends %s\n' "$id" "$2" "$ends"
 }
