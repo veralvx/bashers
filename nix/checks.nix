@@ -71,6 +71,13 @@ lib.mapAttrs suite (import ./suites.nix { inherit pkgs tools; })
         failed=1
       fi
     done
+    # --help comes before it looks for its programs; this has to reach typst
+    echo '#let' > bad.typ
+    if env -i ${lib.getExe tools.typreview} bad.typ > log 2>&1 || ! grep 'compilation failed' log; then
+      echo "FAIL typreview, on a document"
+      cat log
+      failed=1
+    fi
     [ "$failed" = 0 ]
     touch $out
   '';

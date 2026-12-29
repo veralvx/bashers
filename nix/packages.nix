@@ -197,6 +197,7 @@ lib.mapAttrs tool {
       typst
       zathura
       coreutils # cat mktemp realpath rm sleep
+      util-linux # flock
     ];
   };
 }

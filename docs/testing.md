@@ -20,7 +20,8 @@ just checks              # all but the virtual machine
   would hide it. `bin2chd` and `compressman` (`chdman` made to fail), `cargo-hash` (crates.io),
   `typreview` (Zathura's window).
 
-The `starts` check starts every command with an empty environment.
+The `starts` check starts every command with an empty environment, and `typreview` on a document,
+as its suite would not miss Zathura.
 
 Not covered: `sax` on the old binary formats, which start LibreOffice; `timer`'s notification and
 sound; `typreview` in the real Zathura, whose links need the caller's `PATH`, without a `/dev/shm`,
