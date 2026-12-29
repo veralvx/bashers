@@ -90,9 +90,19 @@ The notification never expires on its own. `notify-send --wait` is not used: it 
 
 ## typreview
 
-`typst watch` writes to memory (`/dev/shm`, else the runtime directory), and Zathura shows it. Closing
-the window ends the watcher. It has no `--help`: it prints its usage, and exits 1, when it is not
-given one document.
+`typst watch` writes to memory (`/dev/shm`, else the runtime directory, else `/tmp`), and Zathura
+shows it. Closing the window ends the watcher. SIGHUP, SIGINT or SIGTERM ends both and removes the
+directory.
+
+Of a document's `#link`s, one to the web opens in the user's browser. One to a file opens in a second
+Zathura, so it has to be a PDF or another format that Zathura reads, and by its absolute path: MuPDF
+makes `file://notes.pdf` of `notes.pdf`, which names no file, wherever the PDF is.
+
+SIGKILL cannot be caught, and an editor may end a task with it: Zed sends it a tenth of a second
+after SIGTERM when it closes a terminal. So the directory goes before the wait for Zathura and
+`typst`, and a run also removes what earlier ones left. It locks its own directory and then marks it
+with a file, and `typst` and Zathura hold the lock with it: a marked directory that is not locked is
+nobody's. If SIGKILL ends the script alone, `typst watch` goes on, and keeps its directory.
 
 ## unzip-files, unrar-files, untar-files
 

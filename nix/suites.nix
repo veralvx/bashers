@@ -45,5 +45,5 @@ in
     pkgs.zip
   ] (installed [ "sax" ]);
   timer = with' [ pkgs.util-linux ] (installed [ "timer" ]); # setsid, for the script itself
-  typreview = with' [ pkgs.procps ] (raw "typreview"); # pgrep
+  typreview = with' [ pkgs.procps ] (raw "typreview"); # pgrep pkill
 }
