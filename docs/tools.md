@@ -113,7 +113,9 @@ which gets its name once it is whole.
 
 - The outermost extension decides: `foo.tar.7z` is 7-Zip's, not tar's.
 - Only regular files count: extracting `foo.tar.7z` leaves a directory named `foo.tar`.
-- `unrar-files` uses `unrar`: the free 7-Zip cannot read RAR, and says that the archive is corrupt.
+- `unrar-files` uses `unrar`: the free 7-Zip has no RAR decoder.
+- `unzip-files` uses 7-Zip itself, not p7zip, which lacks years of its security fixes. It refuses an
+  archive with a link that goes up (`../`), even to a file of the same archive, since CVE-2025-55188.
 - It extracts into a relative path: 7-Zip replaces a `*` in its `-o` with the archive's name.
 - 7-Zip, unzip and unrar take the archive's own name for a pattern, and read whichever file matches.
   `-spd` turns that off in 7-Zip; `compressman` and `sax`, which use unzip, escape the name or link

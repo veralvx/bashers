@@ -26,7 +26,9 @@ mkdir "$WORK/rar"
 cd "$WORK/rar"
 echo no > G.RAR
 unrar-files > log 2>&1 || true
-check "unrar-files gives G.RAR to unrar" sh -c '! grep -q "7z: command not found" log'
+check "unrar-files gives G.RAR to unrar" sh -c '! grep -q "7zz: command not found" log'
+
+check "unzip-files runs 7-Zip itself, not p7zip" sh -c "! grep -q p7zip '$(command -v unzip-files)'"
 
 # 7-Zip and unrar expand * and ? themselves.
 mkdir "$WORK/wild"
@@ -65,6 +67,16 @@ cd "$WORK/half"
 echo f > d && tar -cf h.tar d && rm d && mkdir d && echo x > d/x && tar -rf h.tar d/x && rm -r d
 check "an extraction that fails" exits 2 untar-files
 check "leaves nothing" test "$(find . -mindepth 1)" = ./h.tar
+
+mkdir -p "$WORK/link/t/sub"
+cd "$WORK/link"
+echo x > t/f && ln -s f t/same && ln -s ../f t/sub/up
+(cd t && zip -qry ../up.zip . && rm sub/up && zip -qry ../same.zip .)
+rm -r t
+check "a link beside its target" exits 2 unzip-files
+check "is extracted" test -L same/same -a -f same/same
+check "one that goes up is refused" says "Dangerous link path"
+check "and leaves nothing" test "$(find . -mindepth 1 -maxdepth 1 | sort | xargs)" = "./same ./same.zip ./up.zip"
 
 mkdir "$WORK/none"
 cd "$WORK/none"
