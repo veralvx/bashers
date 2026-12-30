@@ -20,7 +20,7 @@
 #      or half-overwrite the first result. This is the difference between a
 #      re-runnable command and a destructive one, and it is why there is no
 #      overwrite flag: use rm on the directory you meant to replace.
-#   2. IT TESTS BEFORE IT WRITES. Every archive is verified (7z t, unrar t, or
+#   2. IT TESTS BEFORE IT WRITES. Every archive is verified (7zz t, unrar t, or
 #      a tar listing) and a failure stops the run BEFORE any directory is
 #      created for it -- so a corrupt download leaves no half-tree behind.
 #   3. IT STOPS AT THE FIRST FAILURE, rather than carrying on and burying the
@@ -33,7 +33,7 @@
 # the archive's own directory structure survives. e would collapse
 # disk1/readme.txt and disk2/readme.txt onto each other.
 #
-# .gz IS THE ODD ONE. A bare foo.gz holds ONE file and no paths, so 7z x gives
+# .gz IS THE ODD ONE. A bare foo.gz holds ONE file and no paths, so 7zz x gives
 # a directory containing that file -- which is what the naming rule wants.
 # foo.tar.gz is a tar INSIDE a gzip, so it belongs to untar-files, which
 # unpacks both layers in one pass; unzip-files skips *.tar.gz explicitly rather
@@ -130,7 +130,7 @@ target_for() {
 
 # VERIFY, then EXTRACT. Both halves dispatch on the archive rather than on the
 # tool name: untar-files should still be right if a .tar turns up beside a
-# .tar.zst, and unzip-files must not hand a .rar to the free 7z build.
+# .tar.zst, and unzip-files must not hand a .rar to the free 7-Zip.
 # DISPATCH ON THE OUTERMOST EXTENSION, which is the only one that says which
 # tool opens the file. `*.tar.*` would otherwise swallow foo.tar.7z and hand a
 # 7z archive to tar, which cannot read it — the tar branch must therefore list
@@ -139,12 +139,12 @@ target_for() {
 verify() {
   case "$1" in
     *.rar) unrar t -idq -- "$1" ;;
-    *.7z | *.zip) 7z t -spd -bso0 -bsp0 -- "$1" > /dev/null ;;
+    *.7z | *.zip) 7zz t -spd -bso0 -bsp0 -- "$1" > /dev/null ;;
     *.tar | *.tar.gz | *.tgz | *.tar.bz2 | *.tbz2 | *.tar.xz | *.txz | *.tar.zst)
       # --force-local: a colon in the name would mean a remote host.
       tar --force-local -tf "$1" > /dev/null
       ;;
-    *) 7z t -spd -bso0 -bsp0 -- "$1" > /dev/null ;;
+    *) 7zz t -spd -bso0 -bsp0 -- "$1" > /dev/null ;;
   esac
 }
 
@@ -152,11 +152,11 @@ extract() {
   local archive=$1 dir=$2
   case "$archive" in
     *.rar) unrar x -y -idq -- "$archive" "$dir/" ;;
-    *.7z | *.zip) 7z x -spd -bso0 -bsp0 -o"$dir" -- "$archive" ;;
+    *.7z | *.zip) 7zz x -spd -bso0 -bsp0 -o"$dir" -- "$archive" ;;
     *.tar | *.tar.gz | *.tgz | *.tar.bz2 | *.tbz2 | *.tar.xz | *.txz | *.tar.zst)
       tar --force-local -xf "$archive" -C "$dir"
       ;;
-    *) 7z x -spd -bso0 -bsp0 -o"$dir" -- "$archive" ;;
+    *) 7zz x -spd -bso0 -bsp0 -o"$dir" -- "$archive" ;;
   esac
 }
 

@@ -205,7 +205,7 @@ lib.mapAttrs tool {
   unzip-files = {
     description = "Extract every .7z, .zip and .gz here, each into its own directory";
     runtimeInputs = with pkgs; [
-      p7zip # 7z
+      _7zz # not p7zip, which lacks years of its fixes
       coreutils # basename chmod mkdir mktemp mv printf cat rm rmdir stat
     ];
   };
@@ -213,7 +213,7 @@ lib.mapAttrs tool {
   unrar-files = {
     description = "Extract every .rar here, each into its own directory";
     runtimeInputs = with pkgs; [
-      unrar # upstream's own: the free p7zip has no RAR decoder, and says a .rar is corrupt
+      unrar # upstream's own: the free 7-Zip has no RAR decoder
       coreutils # basename chmod mkdir mktemp mv printf cat rm rmdir stat
     ];
   };
