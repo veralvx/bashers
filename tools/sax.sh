@@ -17,12 +17,13 @@ WORKSPACE=""   # removed at exit
 UNPUBLISHED="" # the output until it has its name; removed at exit
 
 # Of the presentation at hand
-WORK=""          # its own directory in the workspace, with it as `deck`
-declare -A PARTS # of what it holds: the name in lower case -> the name
-declare -A TAKEN # the parts that MEDIA has
-MEDIA=()         # paths of what can have audio, in order
-LINKED=()        # media it names and does not hold
-DOUBTS=0         # whether something of it may be missing
+WORK=""           # its own directory in the workspace, with it as `deck`
+declare -A PARTS  # the names of what it holds
+declare -A FOLDED # those in lower case -> the names
+declare -A TAKEN  # the parts that MEDIA has
+declare -A SAID   # the warnings that it has had
+MEDIA=()          # paths of what can have audio, in order
+DOUBTS=0          # whether something of it may be missing
 
 usage() {
   cat << END_USAGE
@@ -41,16 +42,28 @@ Options:
 
 It reads .pptx, .pptm, .ppsx, .ppsm, .ppt, .pps and .odp, and videos in them for their sound. The
 tracks of TALK.pptx go to TALK_audios/0001.mp3 and on, or with -c to TALK.mp3; nothing is
-overwritten: a name that is taken gets a _1. The order in a .ppt or .pps is that of its list of
-sounds, as it is not kept by slide. Audio that is only linked is named, and not extracted.
+overwritten: a name that is taken gets a _1. The tracks of a .ppt or .pps are in the order of its
+list of sounds, which need not be the slides'. Audio that is only linked is not extracted; that there
+is some is said.
 
 Exit status: 0 if each presentation was read, even if some of its audio was lost, which is said;
-1 if one failed or there was none; 2 for a mistake in the options.
+1 if one failed, there was none, or part of the directory could not be read; 2 for a mistake in the
+options.
 END_USAGE
 }
 
 log() { printf '%s\n' "$*" >&2; }
 warn() { printf '%s: warning: %s\n' "$PROG" "$*" >&2; }
+# warn_once MESSAGE: of a presentation; a slide has a link to its media twice
+warn_once() {
+  [[ ${SAID[$1]+set} ]] || warn "$1"
+  SAID[$1]=1
+}
+# doubt MESSAGE: the same, of what may be missing
+doubt() {
+  DOUBTS=1
+  warn_once "$1"
+}
 err() { printf '%s: %s\n' "$PROG" "$*" >&2; }
 die() {
   err "$*"
@@ -102,12 +115,7 @@ set_option() {
   esac
 }
 
-# discard PATH-OR-EMPTY: removes it, whatever modes an archive gave to what is in it
-discard() {
-  [[ -n $1 && -e $1 ]] || return 0
-  chmod -R u+rwX -- "$1" 2> /dev/null
-  rm -rf -- "${1:?}"
-}
+discard() { [[ -z $1 ]] || rm -rf -- "${1:?}"; } # discard PATH-OR-EMPTY
 
 # free_name STEM SUFFIX: the first of STEM SUFFIX, STEM_1 SUFFIX, ... that nothing has
 free_name() {
@@ -131,140 +139,164 @@ publish() {
 
 # ---------- what a presentation holds ----------
 
-# take_part NAME: adds that part to MEDIA, once. Fails if there is none of that name.
-take_part() {
+# find_part NAME: sets PART to the name of that part, or to that of one that differs in case, which for
+# OOXML is the same. Fails if there is none.
+find_part() {
   local key=${1,,}
-  [[ -n $key && ${PARTS[$key]+set} ]] || return 1
-  [[ ! ${TAKEN[$key]+set} ]] || return 0
-  TAKEN[$key]=1
-  MEDIA+=("$WORK/unpacked/${PARTS[$key]}")
+  PART=""
+  if [[ -z $1 ]]; then
+    return 1
+  elif [[ ${PARTS[$1]+set} ]]; then
+    PART=$1
+  else
+    PART=${FOLDED[$key]-}
+  fi
+  [[ -n $PART ]]
 }
 
-# take DIR REFERENCE: takes the part that a file of DIR refers to: as it is written, or without the
-# percent-encoding of a URL. LibreOffice does not encode.
+# resolve PART REFERENCE: sets NAME to the name of what a part refers to
+resolve() {
+  local base=""
+  [[ $1 != */* ]] || base=${1%/*}
+  [[ $2 != /* ]] || base=""
+  NAME=$(realpath -sm -- "/$base/$2")
+  NAME=${NAME#/}
+}
+
+# take PART REFERENCE: adds to MEDIA, once, what a part refers to: by the name as it is written, as
+# LibreOffice does, or without the percent-encoding of a URL. Fails if it is not there.
 take() {
-  local name decoded=${2//\\/\\\\}
-  printf -v decoded '%b' "${decoded//%/\\x}"
-  for name in "$2" "$decoded"; do
-    [[ $name == /* ]] || name=$1/$name
-    name=$(realpath -sm -- "/$name")
-    ! take_part "${name#/}" || return 0
-  done
-  warn "it refers to '$2', which is not in it"
-  DOUBTS=1
+  local decoded=${2//\\/\\\\}
+  resolve "$1" "$2"
+  if ! find_part "$NAME"; then
+    printf -v decoded '%b' "${decoded//%/\\x}" 2> /dev/null
+    resolve "$1" "$decoded"
+    find_part "$NAME" || return 1
+  fi
+  [[ ! ${TAKEN[$PART]+set} ]] || return 0
+  TAKEN[$PART]=1
+  MEDIA+=("$WORK/unpacked/$PART")
 }
 
-# relationships PART: prints ID|TYPE|MODE|TARGET of each relationship of an OOXML part. The names of
-# its elements are matched without their namespace, which is another in the format's Strict variant.
+# query PART OPTION...: reads into LINES what xmlstarlet selects of it. Fails if it is no XML.
+query() {
+  local status=0
+  xmlstarlet sel "${@:2}" "$WORK/unpacked/$1" > "$WORK/selected" 2>> "$WORK/log" || status=$?
+  mapfile -t LINES < "$WORK/selected"
+  ((status <= 1)) # 1: nothing selected
+}
+
+# relationships PART: reads into LINES the ID|TYPE|MODE|TARGET of each relationship of an OOXML part;
+# it can have none. Elements are matched without their namespace, which is another in the format's
+# Strict variant.
 relationships() {
-  local dir="" key
+  local dir=""
   [[ $1 != */* ]] || dir=${1%/*}/
-  key=${dir,,}_rels/${1##*/}.rels
-  key=${key,,}
-  [[ ${PARTS[$key]+set} ]] || return 1
-  xmlstarlet sel -T -t -m "//*[local-name()='Relationship']" \
-    -v @Id -o '|' -v @Type -o '|' -v @TargetMode -o '|' -v @Target -n "$WORK/unpacked/${PARTS[$key]}" 2>> "$WORK/log"
+  LINES=()
+  find_part "${dir}_rels/${1##*/}.rels" || return 0
+  query "$PART" -T -t -m "//*[local-name()='Relationship']" \
+    -v @Id -o '|' -v @Type -o '|' -v @TargetMode -o '|' -v @Target -n
 }
 
-# references PART XPATH: prints the relationship IDs of an OOXML part, in the order of its XML
-references() {
-  local key=${1,,}
-  [[ ${PARTS[$key]+set} ]] || return 1
-  xmlstarlet sel -T -t -m "$2/@*[contains(namespace-uri(), '/relationships')]" -v . -n \
-    "$WORK/unpacked/${PARTS[$key]}" 2>> "$WORK/log"
-}
+# references PART XPATH: reads into LINES the relationship IDs of an OOXML part, in the order of its XML
+references() { query "$1" -T -t -m "$2/@*[contains(namespace-uri(), '/relationships')]" -v . -n; }
 
 # read_ooxml: takes the media of a .pptx, slide by slide (ECMA-376: the order of the slides is
 # sldIdLst's, and a part's name says nothing of it). Fails if it has no list of slides.
 read_ooxml() {
-  local id type mode target main="" slide
-  local -A slides
-  while IFS='|' read -r id type mode target; do
-    [[ ${type##*/} != officeDocument ]] || main=$(realpath -sm -- "/$target")
-  done < <(relationships "")
-  main=${main#/}
-  [[ -n $main ]] || return 1
-  while IFS='|' read -r id type mode target; do
-    [[ ${type##*/} == slide ]] || continue
-    [[ $target == /* ]] || target=${main%/*}/$target
-    target=$(realpath -sm -- "/$target")
-    slides[$id]=${target#/}
-  done < <(relationships "$main")
-  ((${#slides[@]} > 0)) || return 1
-  while IFS= read -r id; do
-    slide=${slides[${id:-none}]-}
-    if [[ -z $slide ]] || ! read_slide "$slide"; then
-      warn "one of its slides is not in it"
-      DOUBTS=1
+  local line id type mode target main=""
+  local -A slides=()
+  relationships "" || return 1
+  for line in "${LINES[@]}"; do
+    IFS='|' read -r id type mode target <<< "$line"
+    [[ ${type##*/} != officeDocument ]] || main=$target
+  done
+  resolve "" "$main"
+  find_part "$NAME" || return 1
+  main=$PART
+  relationships "$main" || return 1
+  for line in "${LINES[@]}"; do
+    IFS='|' read -r id type mode target <<< "$line"
+    [[ -n $id && ${type##*/} == slide ]] || continue
+    resolve "$main" "$target"
+    slides[$id]=$NAME
+  done
+  references "$main" "//*[local-name()='sldId']" || return 1
+  local ids=("${LINES[@]}")
+  for id in "${ids[@]}"; do
+    if ! find_part "${slides[${id:-none}]-}" || ! read_slide "$PART"; then
+      doubt "one of its slides cannot be read"
     fi
-  done < <(references "$main" "//*[local-name()='sldId']")
+  done
 }
 
-# read_slide PART: takes its media. Fails if there is no such part.
+# read_slide PART: takes its media. Fails if it is no XML.
 read_slide() {
-  local id type mode target key=${1,,}
-  local -A targets
-  [[ ${PARTS[$key]+set} ]] || return 1
-  while IFS='|' read -r id type mode target; do
+  local line id type mode target
+  local -A targets=()
+  relationships "$1" || return 1
+  for line in "${LINES[@]}"; do
+    IFS='|' read -r id type mode target <<< "$line"
     case ${type##*/} in
       audio | video | media) ;;
       *) continue ;;
     esac
-    if [[ $mode == External ]]; then
-      [[ $target == NULL ]] || LINKED+=("$target")
-    else
-      targets[$id]=$target
+    if [[ $mode != External ]]; then
+      [[ -z $id ]] || targets[$id]=$target
+    elif [[ $target != NULL ]]; then
+      warn_once "it only links to $target: not extracted"
     fi
-  done < <(relationships "$1")
-  while IFS= read -r id; do
-    [[ -z $id || ! ${targets[$id]+set} ]] || take "${1%/*}" "${targets[$id]}"
-  done < <(references "$1" "//*")
+  done
+  references "$1" "//*" || return 1
+  for id in "${LINES[@]}"; do
+    target=${targets[${id:-none}]-}
+    [[ -z $target ]] || take "$1" "$target" || doubt "it refers to '$target', which is not in it"
+  done
 }
 
 # read_odf: takes the media of an .odp, page by page. A page's transition sound is in its style.
-# Fails if it has no page.
+# Fails if it is no XML.
 read_odf() {
-  local ns=urn:oasis:names:tc:opendocument:xmlns href pages=0
-  while IFS= read -r href; do
-    href=${href#vnd.sun.star.Package:} # LibreOffice's
-    case $href in
-      "") pages=1 ;;
-      [a-zA-Z]*:* | /* | ../*) LINKED+=("$href") ;;
-      *) take "" "$href" ;;
-    esac
-  done < <(xmlstarlet sel -N draw=$ns:drawing:1.0 -N style=$ns:style:1.0 -N presentation=$ns:presentation:1.0 \
-    -N anim=$ns:animation:1.0 -N xlink=http://www.w3.org/1999/xlink -T -t -m //draw:page -n \
+  local ns=urn:oasis:names:tc:opendocument:xmlns href
+  query content.xml -N draw=$ns:drawing:1.0 -N style=$ns:style:1.0 -N presentation=$ns:presentation:1.0 \
+    -N anim=$ns:animation:1.0 -N xlink=http://www.w3.org/1999/xlink -T -t -m //draw:page \
     -m '//style:style[@style:name = current()/@draw:style-name]//presentation:sound' -v @xlink:href -n -b \
-    -m './/draw:plugin | .//presentation:sound | .//anim:audio' -v @xlink:href -n \
-    "$WORK/unpacked/content.xml" 2>> "$WORK/log")
-  ((pages == 1))
+    -m './/draw:plugin | .//presentation:sound | .//anim:audio' -v @xlink:href -n || return 1
+  for href in "${LINES[@]}"; do
+    href=${href#vnd.sun.star.Package:} # LibreOffice's
+    if [[ -z $href ]] || take "" "$href"; then
+      continue
+    elif [[ $href =~ ^([a-zA-Z][a-zA-Z0-9+.-]*:|/|\.\./) ]]; then
+      warn_once "it only links to $href: not extracted"
+    else
+      doubt "it refers to '$href', which is not in it"
+    fi
+  done
 }
 
 # read_zip: takes the media of a .pptx or an .odp
 read_zip() {
-  local name read_order=read_ooxml manifest=meta-inf/manifest.xml content=content.xml
+  local name key read_order=read_ooxml
   # In the workspace: 7-Zip replaces a * in its -o with the archive's name. -aou: keeps both of two
   # members of one name.
-  if ! (cd -- "$WORK" && 7zz x -tzip -spd -aou -bso0 -bsp0 -ounpacked -- deck) > "$WORK/log" 2>&1 < /dev/null; then
-    warn "7-Zip did not extract all of it. Taking what is there:"
+  if ! (cd -- "$WORK" && 7zz x -tzip -aou -bso0 -bsp0 -ounpacked -- deck) > "$WORK/log" 2>&1 < /dev/null; then
+    doubt "7-Zip did not extract all of it. Taking what is there:"
     cat -- "$WORK/log" >&2
-    DOUBTS=1
   fi
   [[ -d $WORK/unpacked ]] || return 1
   chmod -R u+rwX -- "$WORK/unpacked"
   # Only files: a link could lead out of it.
-  while IFS= read -r -d '' name; do PARTS[${name,,}]=$name; done \
-    < <(find "$WORK/unpacked" -type f -printf '%P\0')
+  while IFS= read -r -d '' name; do
+    key=${name,,}
+    PARTS[$name]=1 FOLDED[$key]=$name
+  done < <(find "$WORK/unpacked" -type f -printf '%P\0')
 
-  if [[ ${PARTS[$manifest]+set} && $(< "$WORK/unpacked/${PARTS[$manifest]}") == *encryption-data* ]]; then
+  if find_part META-INF/manifest.xml && [[ $(< "$WORK/unpacked/$PART") == *encryption-data* ]]; then
     err "it is protected by a password"
     return 1
   fi
-  [[ ! ${PARTS[$content]+set} ]] || read_order=read_odf
-  if ! $read_order; then
-    warn "its slides cannot be read: what it holds is taken by name"
-    DOUBTS=1
-  fi
+  ! find_part content.xml || read_order=read_odf
+  $read_order || doubt "its slides cannot be read: what it holds is taken by name"
 
   # What no slide refers to: a layout's sound, or all if the slides cannot be read.
   while IFS= read -r -d '' name; do
@@ -273,8 +305,8 @@ read_zip() {
       *.3g2 | *.3gp | *.asf | *.avi | *.flv | *.m2ts | *.m4v | *.mkv | *.mov | *.mp4 | *.mpe | *.mpeg | *.mpg | *.mts | *.ogv | *.qt | *.ts | *.vob | *.webm | *.wmv) ;;
       *) continue ;;
     esac
-    take_part "$name"
-  done < <(printf '%s\0' "${PARTS[@]}" | sort -zV)
+    take "" "$name"
+  done < <(printf '%s\0' "${!PARTS[@]}" | sort -zV)
   ((DOUBTS == 0 || ${#MEDIA[@]} > 0))
 }
 
@@ -286,12 +318,13 @@ integers() {
   ((${#WORDS[@]} == $3))
 }
 
-# records START END: reads into RECORDS "TYPE BODY LENGTH" of each record there (2.3.1)
+# records START END: reads into RECORDS "TYPE BODY LENGTH" of each record there (2.3.1). Fails if they
+# do not fit, or are 5000: each costs a process, and a damaged file can seem to have millions.
 records() {
   local at=$1
   RECORDS=()
   while ((at + 8 <= $2)); do
-    integers "$WORK/document" "$at" 2 && ((at + 8 + WORDS[1] <= $2)) || return 1
+    ((${#RECORDS[@]} < 5000)) && integers "$WORK/document" "$at" 2 && ((at + 8 + WORDS[1] <= $2)) || return 1
     RECORDS+=("$((WORDS[0] >> 16)) $((at + 8)) ${WORDS[1]}")
     ((at += 8 + WORDS[1]))
   done
@@ -326,7 +359,7 @@ find_document() {
 
 # read_ppt: takes the sounds of a .ppt, which are whole WAV or AIFF files (2.4.16.3)
 read_ppt() {
-  local storage record atom type body length children sounds=() links=0
+  local storage record atom type body length found children sounds=() links=0
   # A file for PowerPoint 95 too has the document of that one at its root.
   for storage in PP97_DUALSTORAGE/ ""; do
     gsf cat "$WORK/deck" "${storage}Current User" > "$WORK/user" 2> "$WORK/log" &&
@@ -340,6 +373,7 @@ read_ppt() {
     return 1
   fi
   if ! find_document || ! integers "$WORK/document" "$AT" 2 || ((WORDS[0] >> 16 != 1000)) || # RT_Document
+    ((AT + 8 + WORDS[1] > $(stat -c %s "$WORK/document"))) ||
     ! records "$((AT + 8))" "$((AT + 8 + WORDS[1]))"; then
     err "it is damaged, or older than PowerPoint 97"
     return 1
@@ -349,15 +383,15 @@ read_ppt() {
     read -r type body length <<< "$record"
     case $type in
       1033) # RT_ExternalObjectList
-        records "$body" "$((body + length))" || DOUBTS=1
+        records "$body" "$((body + length))" || doubt "its list of links is damaged"
         for atom in "${RECORDS[@]}"; do
           case ${atom%% *} in
-            4102 | 4103 | 4109 | 4112) ((++links)) ;; # RT_External: AviMovie MciMovie MidiAudio WavAudioLink
+            4102 | 4103 | 4109 | 4110 | 4112) ((++links)) ;; # RT_External: AviMovie MciMovie MidiAudio CdAudio WavAudioLink
           esac
         done
         ;;
       2020) # RT_SoundCollection
-        records "$body" "$((body + length))" || DOUBTS=1
+        records "$body" "$((body + length))" || doubt "its list of sounds is damaged"
         sounds+=("${RECORDS[@]}")
         ;;
     esac
@@ -365,7 +399,8 @@ read_ppt() {
   for record in "${sounds[@]}"; do
     read -r type body length <<< "$record"
     ((type == 2022)) || continue # RT_Sound
-    records "$body" "$((body + length))" || DOUBTS=1
+    records "$body" "$((body + length))" || doubt "one of its sounds is damaged"
+    found=${#MEDIA[@]}
     for atom in "${RECORDS[@]}"; do
       read -r type body length <<< "$atom"
       ((type == 2023)) || continue # RT_SoundDataBlob
@@ -373,44 +408,54 @@ read_ppt() {
       dd if="$WORK/document" of="${MEDIA[-1]}" iflag=skip_bytes,count_bytes skip="$body" count="$length" \
         bs=1M status=none || return 1
     done
+    ((${#MEDIA[@]} > found)) || doubt "one of its sounds has no data"
   done
-  ((DOUBTS == 0)) || warn "its list of sounds is damaged"
-  ((links == 0)) || LINKED+=("$links sound(s) or film(s)")
+  ((links == 0)) || warn "it only links to $links sound(s) or film(s): not extracted"
+  ((DOUBTS == 0 || ${#MEDIA[@]} > 0))
 }
 
 # ---------- its audio ----------
 
-# run_ffmpeg OPTION... OUTPUT: fails if it does, and shows what it says is wrong. DOUBTS if it goes on
-# after an error, as it does past a damaged part, exiting 0.
+# run_ffmpeg OPTION... OUTPUT: fails if it does. Shows and keeps in COMPLAINT what it says is wrong: it
+# goes on past a damaged part, and exits 0.
 run_ffmpeg() {
   local status=0
+  # Not in a $( ), whose shell would take a signal in this one's place.
   ffmpeg -nostdin -hide_banner -loglevel error "${@:1:$#-1}" -y "file:${*: -1}" 2> "$WORK/log" || status=1
-  if [[ -s $WORK/log ]]; then
-    cat -- "$WORK/log" >&2
-    DOUBTS=1
-  fi
+  echo >> "$WORK/log" || status=1 # a full disk would hide what it said
+  COMPLAINT=$(< "$WORK/log")
+  [[ -z $COMPLAINT ]] || printf '%s\n' "$COMPLAINT" >&2
+  ((status == 0)) && [[ -z $COMPLAINT ]] || DOUBTS=1
   return "$status"
 }
 
 # make_tracks DIR EXTENSION OPTION...: writes the audio of each of MEDIA there, as 0001.EXTENSION and
-# on, and sets TRACKS to their number and LOST to that of those that failed.
+# on, and sets TRACKS to their number and LOST to that of those that failed. Fails if the disk is full.
 make_tracks() {
-  local dir=$1 extension=$2 media track streams i=0
+  local dir=$1 extension=$2 media track streams
   shift 2
   TRACKS=0 LOST=0
   for media in "${MEDIA[@]}"; do
-    printf -v track '%04d.%s' "$((++i))" "$extension"
-    # A muted video is ordinary. What ffprobe cannot read is left for ffmpeg to complain of.
-    if streams=$(ffprobe -v error -select_streams a -show_entries stream=codec_type -of csv=p=0 \
-      -i "file:$media" 2> /dev/null) && [[ -z $streams ]]; then
-      log "  Skipping '${media##*/}': no audio stream."
-    elif run_ffmpeg -i "file:$media" -vn "$@" "$dir/$track"; then
+    printf -v track '%04d.%s' "$((TRACKS + 1))" "$extension"
+    # What ffprobe cannot read is left for ffmpeg to complain of.
+    if streams=$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 \
+      -i "file:$media" 2> /dev/null); then
+      if [[ -z $streams ]]; then # a muted video, which is ordinary
+        log "  Skipping '${media##*/}': no audio stream."
+        continue
+      fi
+      mapfile -t LINES <<< "$streams"
+      ((${#LINES[@]} == 1)) || warn "'${media##*/}' has ${#LINES[@]} audio streams: only the one that ffmpeg prefers is taken"
+    fi
+    if run_ffmpeg -i "file:$media" -vn -abort_on empty_output "$@" "$dir/$track"; then
       ((++TRACKS))
-      printf "file '%s'\n" "$track" >> "$WORK/tracks"
-      [[ ! -s $WORK/log ]] || warn "'${media##*/}' may be damaged: compare $track with it"
+      printf "file '%s'\n" "$track" >> "$WORK/tracks" || return 1
+      [[ -z $COMPLAINT ]] || warn "ffmpeg complains of '${media##*/}': compare $track with it"
+    elif ! head -c 100000 /dev/zero > "$dir/room"; then
+      return 1
     else
-      warn "'${media##*/}' could not be read: it is left out"
-      rm -f -- "${dir:?}/${track:?}"
+      warn "no track could be made of '${media##*/}'"
+      rm -f -- "${dir:?}/${track:?}" "${dir:?}/room"
       ((++LOST))
     fi
   done
@@ -419,8 +464,7 @@ make_tracks() {
 # extract FILE: writes the audio of a presentation. Fails if there is some, or can be, and none could
 # be had.
 extract() {
-  local name=${1##*/} stem suffix="" target made
-  local reader=read_zip link
+  local name=${1##*/} stem suffix="" target=${OUTPUT_DIR:-${1%/*}}/ made reader=read_zip
   ln -s -- "$(realpath -- "$1")" "$WORK/deck" || return 1 # a plain name, for 7-Zip and gsf
   # By what it is, not what it is called. Else a zip, with whatever ahead of it.
   if integers "$WORK/deck" 0 2 && ((WORDS[0] == 0xE011CFD0 && WORDS[1] == 0xE11AB1A1)); then
@@ -434,33 +478,30 @@ extract() {
     err "'$name' could not be read"
     return 1
   fi
-  for link in "${LINKED[@]}"; do warn "it only links to $link: not extracted"; done
   if ((${#MEDIA[@]} == 0)); then
     log "  Skipping: no audio in it."
     return 0
   fi
   log "  ${#MEDIA[@]} audio or video file(s)..."
 
-  target=${OUTPUT_DIR:-$(dirname -- "$1")}
-  stem=${name%.*}
-  stem=$target/${stem//[$'\r\n']/}
+  stem=$target${name%.*}
   # Beside its place: from the workspace, on another file system, it would be a copy, which can fail
   # half-way.
   if ((CONCATENATE)); then
     mkdir "$WORK/tracks.d" || return 1
     # As WAV: of joined MP3s, VLC gets the duration wrong. All alike, as the demuxer needs.
-    make_tracks "$WORK/tracks.d" wav -ar 44100 -ac 2 -c:a pcm_s16le -rf64 auto
+    make_tracks "$WORK/tracks.d" wav -ar 44100 -ac 2 -c:a pcm_s16le -rf64 auto || return 1
     suffix=.$FORMAT
-    UNPUBLISHED=$(mktemp --suffix="$suffix" -- "$target/.sax.XXXXXX") || return 1
+    UNPUBLISHED=$(mktemp --suffix="$suffix" -- "$target.sax.XXXXXX") || return 1
     chmod "$(printf %o "$((0666 & ~$(umask)))")" -- "$UNPUBLISHED"
   else
-    UNPUBLISHED=$(mktemp -d -- "$target/.sax.XXXXXX") || return 1
+    UNPUBLISHED=$(mktemp -d -- "$target.sax.XXXXXX") || return 1
     chmod "$(printf %o "$((0777 & ~$(umask)))")" -- "$UNPUBLISHED"
-    make_tracks "$UNPUBLISHED" "$FORMAT" "${ENCODER[@]}"
+    make_tracks "$UNPUBLISHED" "$FORMAT" "${ENCODER[@]}" || return 1
     stem+=_audios
   fi
   if ((TRACKS == 0)); then
-    if ((LOST || DOUBTS)); then
+    if ((DOUBTS)); then
       err "no audio of '$name' could be read"
       return 1
     fi
@@ -468,7 +509,7 @@ extract() {
     return 0
   fi
   if ((CONCATENATE)); then
-    mv -- "$WORK/tracks" "$WORK/tracks.d/list"
+    mv -- "$WORK/tracks" "$WORK/tracks.d/list" || return 1
     run_ffmpeg -f concat -i "file:$WORK/tracks.d/list" "${ENCODER[@]}" "$UNPUBLISHED" || return 1
   fi
   made=$(publish "$stem" "$suffix") || {
@@ -477,7 +518,7 @@ extract() {
   }
   UNPUBLISHED=""
   ((LOST == 0)) || warn "$LOST of $((TRACKS + LOST)) tracks of '$name' are lost"
-  log "  → $made ($TRACKS track(s))"
+  printf '  → %s (%s track(s))\n' "$made" "$TRACKS"
 }
 
 # find_presentations: writes them to $WORKSPACE/presentations, each ended by a NUL. Fails if part of
@@ -499,7 +540,7 @@ find_presentations() {
 main() {
   parse_args "$@"
   [[ -n $INPUT ]] || die "no input given: -i FILE_OR_DIR"
-  [[ $INPUT != -* ]] || INPUT=./$INPUT # to find, an option, such as -delete
+  [[ $INPUT == */* ]] || INPUT=./$INPUT # -delete would be an option to find
   [[ -e $INPUT ]] || die "input not found: $INPUT"
   case $FORMAT in
     mp3) ENCODER=(-c:a libmp3lame -q:a 2) ;;
@@ -526,7 +567,6 @@ main() {
     trap "trap - $signal; kill -s $signal \$\$" "$signal"
   done
   WORKSPACE=$(mktemp -d) || fail "could not create a temporary directory"
-  WORKSPACE=$(realpath -- "$WORKSPACE") # $TMPDIR can be relative
 
   local presentation seen=0 failed=0 partial=0
   if ! find_presentations; then
@@ -536,11 +576,11 @@ main() {
   while IFS= read -r -d '' presentation; do
     log "$presentation"
     ((++seen))
-    PARTS=() TAKEN=() MEDIA=() LINKED=() DOUBTS=0 LOST=0
+    PARTS=() FOLDED=() TAKEN=() SAID=() MEDIA=() DOUBTS=0
     WORK=$WORKSPACE/work
     if ! mkdir -- "$WORK" || ! extract "$presentation"; then
       ((++failed))
-    elif ((DOUBTS || LOST)); then
+    elif ((DOUBTS)); then
       ((++partial))
     fi
     discard "$WORK"

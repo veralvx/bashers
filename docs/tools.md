@@ -106,7 +106,11 @@ What a file is, is told by its content: a `.pptx` with a password is no zip.
 A damaged presentation, or a track that ffmpeg cannot read, costs only itself: the run says so, and
 exits 0 if the presentation gave any audio. That is why it runs without `errexit`. ffmpeg goes on past
 a damaged part, and exits 0 too, so a track of which it says anything is reported. It does not always
-notice: an MP3 cut short says nothing. Sounds inside embedded documents (`.bin`) are not looked for.
+notice: an MP3 cut short says nothing. Nor is all that it says damage: of 5.1 audio made into flac, it
+only says that the channels' layout is lost.
+
+Not looked for: sounds inside embedded documents (`.bin`), and one that an animation of a `.ppt` has of
+its own, outside the list. Of a video with several audio streams, one is taken, and the run says so.
 
 A track keeps its sample rate and channels, as far as the format has them; WAV is of 16 bits. Joined,
 all are made 44.1 kHz and stereo.

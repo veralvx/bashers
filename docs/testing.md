@@ -23,8 +23,8 @@ just checks              # all but the virtual machine
 The `starts` check starts every command with an empty environment, and `typreview` on a document,
 as its suite would not miss Zathura.
 
-Not covered: `sax` on a `.ppt` that PowerPoint made, or that is for PowerPoint 95 too, and on a track
-past 4 GiB; `timer`'s notification and
+Not covered: `sax` on a `.ppt` that PowerPoint made, or that is for PowerPoint 95 too, on a track past
+4 GiB, and on a full disk; `timer`'s notification and
 sound; `typreview` in the real Zathura, whose links need the caller's `PATH`, without a `/dev/shm`,
 and beside another user's directories; `compresspdf` past 9999 pages, on a full workspace, with
 ImageMagick, on images of more pixels than a JPEG or img2pdf takes, and beside another user's
