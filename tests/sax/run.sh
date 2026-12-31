@@ -260,6 +260,7 @@ cut_short() {
 one_ppt cut.ppt cut_short
 check "a .ppt cut in its second sound" exits 0 sax -i cut.ppt -o cut
 check "is said to be" says "it is cut short"
+check "and its list too" says "its list of sounds is damaged"
 check "and gives the first" test "$(seconds cut/cut_audios/0001.mp3)" = 1
 one_ppt zeros.ppt record 15 1000 head -c 1000000 /dev/zero
 check "125000 empty records are not all read" exits 1 timeout 60 sax -i zeros.ppt -o ppt
@@ -435,6 +436,16 @@ for signal in HUP TERM; do
   check "and leaves nothing" test -z "$(ls -A stopped)"
 done
 rm stubs/ffmpeg
+# And in the last moment, once it has been found free.
+stub mv << STUB
+for name; do :; done
+[ "\$1" != -T ] || [ -e "\$HOME/late.done" ] || { touch "\$HOME/late.done" && echo theirs > "\$name"; }
+exec $(command -v mv) "\$@"
+STUB
+mkdir late
+PATH="$WORK/stubs:$PATH" check "a name that is taken as it is given" exits 0 "$script" -c -i "decks/A talk.pptx" -a flac -o late
+check "stays the other's" test "$(cat "late/A talk.flac")" = theirs
+check "and the track is beside it" test -s "late/A talk_1.flac"
 stub mv <<< 'exit 1'
 PATH="$WORK/stubs:$PATH" check "an output that cannot get its name" exits 1 "$script" -i decks -o unplaced
 check "leaves nothing" test -z "$(ls -A unplaced)"

@@ -366,7 +366,7 @@ find_document() {
 
 # read_ppt: takes the sounds of a .ppt, which are whole WAV or AIFF files (2.4.16.3)
 read_ppt() {
-  local storage record atom type body length end size found children sounds=() links=0
+  local storage record atom type body length end found children sounds=() links=0
   # A file for PowerPoint 95 too has the document of that one at its root.
   for storage in PP97_DUALSTORAGE/ ""; do
     gsf cat "$WORK/deck" "${storage}Current User" > "$WORK/user" 2> "$WORK/log" &&
@@ -383,12 +383,8 @@ read_ppt() {
     err "it is damaged, or older than PowerPoint 97"
     return 1
   fi
-  size=$(stat -c %s "$WORK/document")
   ((end = AT + 8 + WORDS[1]))
-  if ((end > size)); then
-    end=$size
-    doubt "it is cut short"
-  fi
+  ((end <= $(stat -c %s "$WORK/document"))) || doubt "it is cut short"
   records "$((AT + 8))" "$end" || doubt "it is damaged"
   children=("${RECORDS[@]}")
   for record in "${children[@]}"; do
