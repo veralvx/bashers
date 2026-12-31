@@ -39,11 +39,8 @@ in
       ]);
   # and what the script itself needs, for the case that stubs rsync
   rsync-backup = with' tools.rsync-backup.runtimeInputs (installed [ "rsync-backup" ]);
-  sax = with' [
-    pkgs.ffmpeg-full
-    pkgs.unzip # for the script itself, whose other needs are stubs
-    pkgs.zip
-  ] (installed [ "sax" ]);
+  # and what the script itself needs, for the cases that stub a program
+  sax = with' (tools.sax.runtimeInputs ++ [ pkgs.zip ]) (installed [ "sax" ]);
   timer = with' [ pkgs.util-linux ] (installed [ "timer" ]); # setsid, for the script itself
   typreview = with' [ pkgs.procps ] (raw "typreview"); # pgrep pkill
 }

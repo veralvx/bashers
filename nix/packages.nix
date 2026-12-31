@@ -163,18 +163,20 @@ lib.mapAttrs tool {
 
   sax = {
     description = "Extract the audio of presentations";
-    # `set -u` only: the batch goes on past a failed presentation and counts it
-    bashOptions = [ "nounset" ];
+    # no errexit: the batch goes on past a failed presentation and counts it
+    bashOptions = [
+      "nounset"
+      "pipefail"
+    ];
     runtimeInputs = with pkgs; [
       # for its decoders, whatever audio a deck embeds; ffprobe too. nixpkgs' own build must do, as
       # the flake's packages get no other: no libfdk_aac, no CUDA
       ffmpeg-full
-      unzip
-      libreoffice
+      _7zz # for the .pptx and the .odp, which are zip archives
+      libgsf # gsf, for the .ppt; 7-Zip refuses many a sound one
+      xmlstarlet # for the order of the slides
       coreutils
       findutils
-      gnused # as gnugrep, for LibreOffice's own launcher
-      gnugrep
     ];
     inheritPath = false;
   };

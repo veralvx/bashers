@@ -1,78 +1,287 @@
 #!/usr/bin/env bash
-# sax, as installed, on presentations made of a zip and its media, which is all it reads of a
-# .pptx. The old binary formats, which LibreOffice converts first, are not covered. Needs ffmpeg,
-# ffprobe and zip.
+# sax, as installed, on presentations made here: the parts of a .pptx and an .odp that say what is on
+# which slide, and the records of a .ppt that lead to its sounds. The script itself where a program has
+# a stub. Needs ffmpeg, zip and gsf.
 # shellcheck source=tests/lib.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/../lib.sh"
 
-# The script itself, for stubs of what it calls.
 script=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../tools" && pwd)/sax.sh
 cd "$WORK"
 export HOME=$WORK
-mkdir -p deck/ppt/media silent/ppt/media decks
-tone() { ffmpeg -v error -f lavfi -i "sine=frequency=$1:duration=$2" "$3"; }
-tone 440 1 deck/ppt/media/media1.wav
-tone 880 2 deck/ppt/media/media10.m4a
-tone 660 1 deck/ppt/media/media2.mp3
-ffmpeg -v error -f lavfi -i color=size=16x16:duration=1 silent/ppt/media/muted.mp4
-(cd deck && zip -qr "../decks/A talk.pptx" ppt)
-(cd silent && zip -qr ../decks/silent.pptx ppt)
+mkdir tmp decks
+export TMPDIR=$WORK/tmp
+
+ff() { ffmpeg -nostdin -v error "$@"; }
+tone() { ff -f lavfi -i "sine=frequency=440:duration=$1" "${@:2}"; }
 seconds() { ffprobe -v error -show_entries format=duration -of csv=p=0 "$1" | cut -d. -f1; }
+# lengths DIR: of its tracks, in order
+lengths() { for f in "$1"/*; do seconds "$f"; done | xargs; }
+
+rel=http://schemas.openxmlformats.org/officeDocument/2006/relationships
+# rels ID TYPE ATTRIBUTES...: a part of relationships
+rels() {
+  echo '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+  while (($# > 0)); do
+    echo "<Relationship Id='$1' Type='$rel/$2' $3/>"
+    shift 3
+  done
+  echo '</Relationships>'
+}
+
+# pptx FILE MEDIA...: one slide for each, which is a file, or the target of a link if there is none.
+# The slides' own names are in the opposite order.
+pptx() {
+  local out=$PWD/$1 n=$(($# - 1)) media slides=() ids=""
+  rm -rf deck && mkdir -p deck/_rels deck/ppt/{_rels,media,slides/_rels}
+  shift
+  rels rId1 officeDocument "Target='ppt/presentation.xml'" > deck/_rels/.rels
+  for media in "$@"; do
+    slides+=("s$n" slide "Target='slides/slide$n.xml'")
+    ids+="<p:sldId id='$((255 + n))' r:id='s$n'/>"
+    echo "<p:sld xmlns:p='urn:p' xmlns:r='$rel'><p:audioFile r:link='rId1'/><p:media r:embed='rId2'/></p:sld>" > "deck/ppt/slides/slide$n.xml"
+    if [[ -f $media ]]; then
+      cp "$media" deck/ppt/media
+      media="Target='../media/${media##*/}'"
+    else
+      media="Target='$media' TargetMode='External'"
+    fi
+    # as PowerPoint does: twice, under two types
+    rels rId1 audio "$media" rId2 media "$media" > "deck/ppt/slides/_rels/slide$n.xml.rels"
+    n=$((n - 1))
+  done
+  echo "<p:presentation xmlns:p='urn:p' xmlns:r='$rel'><p:sldIdLst>$ids</p:sldIdLst></p:presentation>" > deck/ppt/presentation.xml
+  rels "${slides[@]}" > deck/ppt/_rels/presentation.xml.rels
+  pack "$out"
+}
+pack() { (cd deck && rm -f "$1" && zip -qr "$1" .); }
+
+tone 1 zebra.wav
+tone 2 apple.m4a
+tone 3 mango.mp3
+ff -f lavfi -i color=size=16x16:duration=1 muted.mp4
+pptx "decks/A talk.pptx" zebra.wav apple.m4a mango.mp3
+pptx decks/silent.pptx muted.mp4
 
 check "each track is extracted" exits 0 sax -i "decks/A talk.pptx" -a wav -o out
-check "in the slides' order" test "$(for f in "out/A talk_audios"/*; do seconds "$f"; done | xargs)" = "1 1 2"
+check "in the slides' order, not their files'" test "$(lengths "out/A talk_audios")" = "1 2 3"
 check "in the format asked for" test "$(find out -name '*.wav' | wc -l)" = 3
 check "a second run takes another name" exits 0 sax -i "decks/A talk.pptx" -a wav -o out
 check "and keeps the first" test -d "out/A talk_audios" -a -d "out/A talk_audios_1"
 
 check "a directory, joined" exits 0 sax --input=decks -c --audio-format=flac --output-dir=joined
-check "into one file" test "$(seconds "joined/A talk.flac")" = 4
+check "into one file" test "$(seconds "joined/A talk.flac")" = 6
 check "nothing from a muted video" test "$(find joined -type f | wc -l)" = 1
 
-echo no > "deck/ppt/media/media3.mp3"
-(cd deck && zip -qr ../decks/partly.pptx ppt)
+# What a slide refers to, and how.
+pptx once.pptx zebra.wav apple.m4a zebra.wav
+exits 0 sax -i once.pptx -o once
+check "media on two slides is taken once, at the first" test "$(lengths once/once_audios)" = "1 2"
+pptx odd.pptx zebra.wav apple.m4a
+mv deck/ppt/media/zebra.wav "deck/ppt/media/ze bra.bin"
+sed -i 's|\.\./media/zebra.wav|/PPT/media/ze%20bra.bin|' deck/ppt/slides/_rels/*
+sed -i 's|http://schemas.openxmlformats.org/officeDocument/2006|http://purl.oclc.org/ooxml/officeDocument|g; s|openxmlformats.org/package/2006|example.org|' \
+  deck/ppt/*.xml deck/ppt/slides/*.xml deck/_rels/.rels deck/ppt/_rels/* deck/ppt/slides/_rels/*
+pack "$PWD/odd.pptx"
+check "an absolute reference, encoded, in another case and namespace, of no known extension" exits 0 sax -i odd.pptx -o odd
+check "is followed" test "$(lengths odd/odd_audios)" = "1 2"
+pptx linked.pptx zebra.wav https://example.org/film.mp4
+check "a link" exits 0 sax -i linked.pptx -o linked
+check "is named" says "links to https://example.org/film.mp4"
+pptx gone.pptx zebra.wav apple.m4a
+rm deck/ppt/media/apple.m4a
+pack "$PWD/gone.pptx"
+check "media that is not there" exits 0 sax -i gone.pptx -o gone
+check "is named" says "refers to '../media/apple.m4a'"
+check "and counted" says "of 1 presentation(s) some audio"
+pptx noslides.pptx zebra.wav apple.m4a
+rm -r deck/_rels
+pack "$PWD/noslides.pptx"
+check "without its list of slides" exits 0 sax -i noslides.pptx -o noslides
+check "media is taken by name" test "$(lengths noslides/noslides_audios)" = "2 1"
+check "which is said" says "its slides cannot be read"
+
+# ODF: the sound of a transition is in the page's style, ahead of all pages.
+urn=urn:oasis:names:tc:opendocument:xmlns
+rm -rf deck && mkdir -p deck/Media && cp apple.m4a mango.mp3 deck/Media && cp zebra.wav "deck/Media/ze bra.wav" && cp zebra.wav "deck/Media/a%20b.wav"
+page() { echo "<draw:page draw:style-name='$1'><draw:frame><draw:plugin xlink:href='$2'/></draw:frame></draw:page>"; }
+cat > deck/content.xml << END
+<office:document-content xmlns:office='$urn:office:1.0' xmlns:draw='$urn:drawing:1.0' xmlns:style='$urn:style:1.0'
+  xmlns:presentation='$urn:presentation:1.0' xmlns:xlink='http://www.w3.org/1999/xlink'>
+<style:style style:name='two'><style:drawing-page-properties><presentation:sound xlink:href='Media/apple.m4a'/></style:drawing-page-properties></style:style>
+<office:body>$(page one vnd.sun.star.Package:Media/mango.mp3)$(page two 'Media/ze bra.wav')$(page one ./Media/ze%20bra.wav)$(page one ../film.mp4)</office:body>
+</office:document-content>
+END
+pack "$PWD/pages.odp"
+check "an .odp" exits 0 sax -i pages.odp -o odp
+check "is taken page by page" test "$(lengths odp/pages_audios)" = "3 2 1 1"
+check "and its link is named" says "links to ../film.mp4"
+mkdir deck/META-INF && echo '<manifest:encryption-data/>' > deck/META-INF/manifest.xml
+pack "$PWD/locked.odp"
+check "one with a password" exits 1 sax -i locked.odp -o odp
+check "is said to have it" says password
+
+# The .ppt of [MS-PPT]: records of a type, a length and a body; the numbers are little-endian.
+number() { printf '%b' "$(printf '\\x%02x' $(($1 & 255)) $(($1 >> 8 & 255)) $(($1 >> 16 & 255)) $(($1 >> 24 & 255)))"; }
+# record VERSION TYPE COMMAND...: with what the command prints as its body
+record() {
+  local body
+  body=$(mktemp)
+  "${@:3}" > "$body"
+  number $(($1 | $2 << 16))
+  number "$(size "$body")"
+  cat "$body"
+  rm "$body"
+}
+size() { stat -c %s "$1"; }
+# shellcheck disable=SC2329  # record calls them
+{
+  numbers() { for n in "$@"; do number "$n"; done; }
+  sound() { record 0 2023 cat "$1"; }
+  sounds() { record 0 2021 number 1 && for f in "$@"; do record 15 2022 sound "$f"; done; }
+  document() { record 15 1033 record 15 4112 true && record 95 2020 sounds "$@"; }
+}
+# ppt FILE TOKEN LOOP: the document as it is now, then as it was, and two edits, the second of which
+# has a new place for the first alone. LOOP: the last edit is before itself.
+ppt() {
+  local old dir edit new entry=$((1 << 20 | 1)) before
+  mkdir -p ole && rm -f ole/*
+  (
+    cd ole
+    doc="PowerPoint Document"
+    record 15 1000 document ../zebra.wav ../apple.aiff ../big.wav > "$doc"
+    old=$(size "$doc")
+    record 15 1000 document ../apple.aiff >> "$doc"
+    dir=$(size "$doc")
+    record 0 6002 numbers "$entry" "$old" >> "$doc"
+    edit=$(size "$doc")
+    record 0 4085 numbers 0 0 0 "$dir" 1 0 0 >> "$doc"
+    before=$edit
+    dir=$(size "$doc")
+    if [[ $3 ]]; then
+      entry=$((entry + 6))
+      before=$((dir + 16))
+    fi
+    record 0 6002 numbers "$entry" 0 >> "$doc"
+    new=$(size "$doc")
+    record 0 4085 numbers 0 0 "$before" "$dir" 1 0 0 >> "$doc"
+    record 0 4086 numbers 20 "$2" "$new" > "Current User"
+    gsf createole "../$1" "$doc" "Current User" > /dev/null 2>&1
+  )
+}
+tone 2 apple.aiff
+tone 9 big.wav
+ppt old.ppt 0xE391C05F ""
+check "the sounds of a .ppt" exits 0 sax -i old.ppt -a wav -o ppt
+check "are those of its last edit" test "$(lengths ppt/old_audios)" = "1 2 9"
+check "whole" cmp <(ff -i ppt/old_audios/0003.wav -f s16le -) <(ff -i big.wav -f s16le -)
+check "and a link is said" says "links to 1 sound"
+ppt loop.ppt 0xE391C05F loop
+check "a circle of edits ends" exits 1 timeout 20 sax -i loop.ppt -o ppt
+ppt secret.ppt 0xF3D1C4DF ""
+check "a .ppt with a password" exits 1 sax -i secret.ppt -o ppt
+check "is said to have it" says password
+echo x > EncryptedPackage && gsf createole secret.pptx EncryptedPackage > /dev/null 2>&1
+check "a .pptx with one" exits 1 sax -i secret.pptx -o ppt
+check "is too" says password
+echo x > Workbook && gsf createole sheet.ppt Workbook > /dev/null 2>&1
+check "what has no document" exits 1 sax -i sheet.ppt -o ppt
+cp "decks/A talk.pptx" wrong.ppt
+check "a .pptx named .ppt" exits 0 sax -i wrong.ppt -o ppt
+check "is read as what it is" test "$(lengths ppt/wrong_audios)" = "1 2 3"
+
+# Damage.
+echo no > none.mp3
+pptx decks/partly.pptx zebra.wav apple.m4a none.mp3 mango.mp3
 check "one bad track costs only itself" exits 0 sax -i decks/partly.pptx -o part
-check "and is named" says media3.mp3
+check "and is named" says none.mp3
 check "the others are there" test "$(find part -name '*.mp3' | wc -l)" = 3
+tone 4 hole.m4a
+head -c 12000 /dev/zero | dd of=hole.m4a bs=1 seek=8000 conv=notrunc status=none
+pptx hole.pptx hole.m4a
+check "a track with a hole" exits 0 sax -i hole.pptx -o hole
+check "is said to have it" says "'hole.m4a' may be damaged"
+check "and counted" says "of 1 presentation(s) some audio"
+exits 0 sax -i "decks/A talk.pptx" -o sound
+# shellcheck disable=SC2016  # the inner shell's
+check "a sound one is not" sh -c '! grep -q "damaged\|missing" "$1"' sh .log
+pptx torn.pptx zebra.wav apple.m4a
+at=$(LC_ALL=C grep -abo ppt/media/apple.m4a torn.pptx | head -n 1 | cut -d: -f1)
+printf XXXX | dd of=torn.pptx bs=1 seek=$((at - 30)) conv=notrunc status=none
+check "a damaged archive gives what is left" exits 0 sax -i torn.pptx -o torn
+check "and says that some is not" says "of 1 presentation(s) some audio"
+{ echo junk && cat "decks/A talk.pptx"; } > prefixed.pptx
+check "a zip with something ahead of it" exits 0 sax -i prefixed.pptx -o prefixed
+check "is whole" test "$(lengths prefixed/prefixed_audios)" = "1 2 3"
+mkdir twice
+pptx twice/twice.pptx zebra.wav
+cp zebra.wav deck/ppt/media/a1.wav && cp mango.mp3 deck/ppt/media/a2.wav && rm deck/ppt/media/zebra.wav
+sed -i s/zebra/a1/ deck/ppt/slides/_rels/*
+pack "$PWD/twice/twice.pptx"
+sed -i s/a2.wav/a1.wav/g twice/twice.pptx
+cp "decks/A talk.pptx" twice/zz.pptx
+check "a member twice in the archive" exits 0 sax -i twice -o twice-out
+check "is taken twice" test "$(find twice-out/twice_audios -type f | wc -l)" = 2
+check "and costs no other presentation" test "$(find twice-out/zz_audios -type f | wc -l)" = 3
+echo no > broken.pptx
+check "a file that is no archive fails" exits 1 sax -i broken.pptx -o broken
 
-# unzip takes [12] for a pattern
+# What a track is made of.
+ff -ss 1.3 -i apple.m4a -c copy cut.m4a
+ff -f lavfi -i sine=duration=1:sample_rate=48000 -c:a libopus rate.opus
+pptx kinds.pptx cut.m4a rate.opus
+check "a cut one, whose first piece is short" exits 0 sax -i kinds.pptx -a flac -o kinds
+check "is not lost" test "$(find kinds -name '*.flac' | wc -l)" = 2
+check "a track keeps its rate and channels" test "$(ffprobe -v error -show_entries stream=sample_rate,channels -of csv=p=0 kinds/kinds_audios/0002.flac)" = 48000,1
+check "and joined, all have the same" exits 0 sax -c -i kinds.pptx -a wav -o kinds
+check "in stereo" test "$(ffprobe -v error -show_entries stream=sample_rate,channels -of csv=p=0 kinds/kinds.wav)" = 44100,2
+for kind in wmv mov aif; do tone 1 "new.$kind"; done
+pptx types.pptx zebra.wav && cp new.* deck/ppt/media && pack "$PWD/types.pptx"
+exits 0 sax -i types.pptx -o types
+check "media that no slide has is taken too, of any type" test "$(find types -name '*.mp3' | wc -l)" = 4
+
+# Names.
 mkdir brackets
-cp "decks/A talk.pptx" "brackets/Talk [12].pptx"
-(cd silent && zip -qr "../brackets/Talk 1.pptx" ppt)
-check "brackets in a name" exits 0 sax -i "brackets/Talk [12].pptx" -o brackets/out
+cp "decks/A talk.pptx" "brackets/Talk [12]*.pptx"
+cp decks/silent.pptx "brackets/Talk 1.pptx"
+check "brackets in a name" exits 0 sax -i "brackets/Talk [12]*.pptx" -o brackets/out
 check "are no pattern" test "$(find brackets/out -name '*.mp3' | wc -l)" = 3
+mkdir -p found/a:b && cp "decks/A talk.pptx" found/a:b/colon.pptx
+ln -s ../decks/silent.pptx found/link.pptx
+cp decks/silent.pptx found/MACRO.PPTM
+echo x > "found/~\$open.pptx"
+echo x > found/._mac.pptx
+ln -s found links
+check "a link to a directory, without the marks of PowerPoint and macOS" exits 0 sax -i links
+check "with what is linked in it" says links/link.pptx
+check "and what has macros" says links/MACRO.PPTM
+check "beside each, with a colon in the path" test "$(lengths found/a:b/colon_audios)" = "1 2 3"
+ln -s "decks/A talk.pptx" link.pptx
+check "a link to a file" exits 0 sax -i link.pptx -o linkout
+check "gives its audio" test "$(lengths linkout/link_audios)" = "1 2 3"
+for dir in a:b -x; do check "an output directory named $dir" exits 0 sax -i link.pptx "--output-dir=$dir" && check "has the tracks" test -s "./$dir/link_audios/0003.mp3"; done
+mkdir "it's"
+check "a quote in TMPDIR, joined" exits 0 env TMPDIR="$WORK/it's" sax -c -i link.pptx -o quote
+check "and a relative one" exits 0 env TMPDIR=tmp sax -c -i link.pptx -o quote
+mkdir same && for d in c b a; do mkdir same/$d && cp decks/silent.pptx same/$d/talk.pptx; done
+exits 0 sax -i same
+check "presentations are taken in order" test "$(grep -o 'same/./' .log | xargs)" = "same/a/ same/b/ same/c/"
 
-mkdir -p mine/muted_audios.partial "mine/A talk_audios.partial"
+mkdir -p "mine/A talk_audios.partial"
 echo mine > "mine/A talk_audios.partial/note"
 exits 0 sax -i "decks/A talk.pptx" -o mine
-check "a directory of the user's" test -f "mine/A talk_audios.partial/note" -a -d "mine/A talk_audios"
 check "with the usual mode" test "$(stat -c %a "mine/A talk_audios")" = "$(stat -c %a mine)"
-echo mine > "mine/A talk.tmp.mp3" && echo mine > "mine/A talk.mp3.tmp.mp3"
+echo mine > "mine/A talk.mp3"
 exits 0 sax -c -i "decks/A talk.pptx" -o mine
-check "and a file" test "$(cat mine/*.tmp.mp3 | xargs)" = "mine mine"
+check "a file of the user's stays" test "$(cat "mine/A talk.mp3")" = mine
+check "and the next name is taken" test -s "mine/A talk_1.mp3"
+check "with the usual mode too" test "$(stat -c %a "mine/A talk_1.mp3")" = "$(stat -c %a "mine/A talk.mp3")"
 
 mkdir full && chmod 500 full
 if [ -w full ]; then
   echo "SKIP a directory that cannot be written: this user writes everywhere"
 else
-  check "a file it cannot place" exits 1 sax -c -i "decks/A talk.pptx" -o full
-  check "or a directory" exits 1 sax -i "decks/A talk.pptx" -o full
+  check "a directory it cannot write in" exits 2 sax -c -i "decks/A talk.pptx" -o full
 fi
-
-# The last file's header is damaged, so unzip leaves that file out.
-(cd deck && zip -qr ../torn.pptx ppt/media/media1.wav && zip -qr ../torn.pptx ppt/media/media2.mp3)
-at=$(LC_ALL=C grep -abo ppt/media/media2.mp3 torn.pptx | head -n 1 | cut -d: -f1)
-printf XXXX | dd of=torn.pptx bs=1 seek=$((at - 30)) conv=notrunc status=none
-check "a damaged archive gives what is left" exits 0 sax -i torn.pptx -o torn
-check "and says that some is not" says "1 partial extraction"
-
-# Two members of one name, of which unzip asks: several decks, as the order is find's.
-(cd deck && cp ppt/media/media1.wav ppt/media/media3.wav && zip -q ../twice.pptx ppt/media/media1.wav ppt/media/media3.wav && rm ppt/media/media3.wav)
-sed -i s/media3.wav/media1.wav/g twice.pptx
-mkdir twice && for n in 1 2 3 4; do cp twice.pptx "twice/twice $n.pptx" && cp "decks/A talk.pptx" "twice/once $n.pptx"; done
-check "a member twice in the archive" exits 0 sax -i twice -o twice-out
-check "is said" says "4 partial extraction"
-check "and costs no other presentation" test "$(find twice-out -mindepth 1 -maxdepth 1 | wc -l)" = 8
 
 mkdir -p hidden/closed && cp "decks/A talk.pptx" hidden && chmod 0 hidden/closed
 if [ -r hidden/closed ]; then
@@ -84,11 +293,10 @@ fi
 chmod 700 hidden/closed
 
 mkdir -p option/-delete && cp "decks/A talk.pptx" option/-delete && echo mine > option/important
-(cd option && exits 0 sax -i -delete -o ../option-out) || true
+(cd option && exits 0 sax --input=-delete -o ../option-out) || true
 check "a directory named as an option of find deletes nothing" test -f option/important
 
 real=$(command -v ffmpeg)
-stub libreoffice <<< 'exit 1'
 # A Ctrl-C, which ffmpeg gets too, and ends as if by itself.
 # shellcheck disable=SC2016  # the stub expands them
 stub ffmpeg <<< 'echo x >> "$HOME/calls"; kill -INT "$PPID"; exit 255'
@@ -115,10 +323,17 @@ PATH="$WORK/stubs:$PATH" check "a file's name too" exits 0 "$script" -c -i "deck
 check "is left to the other" test "$(cat "race/A talk.mp3")" = theirs
 check "and the next is taken" test -s "race/A talk_1.mp3"
 
-echo no > broken.pptx
-check "a file that is no archive fails" exits 1 sax -i broken.pptx -o broken
-check "an unknown format" exits 1 sax -i decks -a ogg
-check "no presentation" exits 1 sax -i deck
-check "no input" exits 1 sax
+stub mv <<< 'exit 1'
+PATH="$WORK/stubs:$PATH" check "an output that cannot get its name" exits 1 "$script" -i decks -o unplaced
+check "leaves nothing" test -z "$(ls -A unplaced)"
+rm stubs/mv
+
+for wrong in "" "-i none.pptx" "-i decks -a ogg -o never" "-i -c" "-i decks -o" "--input= -c" "--output-dir= -i decks" "decks" "-i decks --fast"; do
+  # shellcheck disable=SC2086  # the words are the arguments
+  check "a mistake in the options: '$wrong'" exits 2 sax $wrong
+done
+check "makes no directory" test ! -e never
+check "no presentation" exits 1 sax -i mine
+check "no workspace is left" test -z "$(ls -A tmp)"
 
 finish

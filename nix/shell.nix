@@ -1,4 +1,4 @@
-# `nix develop`: what the checks and the workflows run. Not the tools' own dependencies, LibreOffice
+# `nix develop`: what the checks and the workflows run. Not the tools' own dependencies, ffmpeg
 # and Dolphin among them: the suites run through Nix (`just test`).
 { pkgs }:
 pkgs.mkShell {
