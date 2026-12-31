@@ -3,6 +3,7 @@
 # timer — a countdown, in the foreground or in the background. Why it works as it does: docs/tools.md.
 
 set -euo pipefail
+LC_ALL=C # elsewhere [0-9] matches more digits, and the mark of the decimals can be any
 
 PROG=${0##*/}
 
@@ -14,7 +15,7 @@ TOTAL=0 # seconds
 BACKGROUND=0
 NOTIFY=1
 BEEP=0
-BASE=/tmp/timer-$(id -u) # without $XDG_RUNTIME_DIR, which is not valid if it is relative
+BASE=/tmp/timer-$EUID # without $XDG_RUNTIME_DIR, which is not valid if it is relative
 [[ ${XDG_RUNTIME_DIR-} != /* ]] || BASE=$XDG_RUNTIME_DIR
 STATE_DIR=$BASE/timer
 STATE="" # this timer's file
@@ -46,12 +47,13 @@ Options:
 
   A value can follow its option after an '=' too.
 
-The time that the computer is suspended counts, and setting the clock changes nothing. A timer that
-ends while it is suspended rings up to 30 seconds after. The notification stays until it is
-dismissed. Ctrl-C cancels a timer in the foreground.
+The time that the computer is suspended counts, and setting the clock does not change how long a timer
+lasts. One that ends while suspended rings up to 30 seconds after. The notification asks to stay until
+it is dismissed, which not every desktop does. Ctrl-C cancels a timer in the foreground.
 
-Exit status: 0 if the timer ended, or was started in the background; 1 if it could not be, or there is
-none to cancel with that ID; 2 for a mistake in the options.
+Exit status: 0 for success: the timer ended, or runs in the background, or those asked for are listed or
+cancelled; 1 if it could not start, they cannot be listed, no timer has that ID, or one does not end
+when cancelled; 2 for a mistake in the options.
 EOF
 }
 
@@ -136,7 +138,7 @@ check_args() {
     return
   fi
   if [[ -n $DURATION ]]; then
-    [[ -z $parts ]] || die "a duration, and --hours, --minutes or --seconds, are given one or the other"
+    [[ -z $parts ]] || die "give a duration, or --hours, --minutes and --seconds, not both"
     [[ $DURATION =~ ^(0*([0-9]{1,7})[hH])?(0*([0-9]{1,7})[mM])?(0*([0-9]{1,7})[sS])?$ ]] ||
       die "'$DURATION' is no duration such as 90m or 1h20m10s"
     HOURS=${BASH_REMATCH[2]} MINUTES=${BASH_REMATCH[4]} SECS=${BASH_REMATCH[6]}
@@ -189,14 +191,12 @@ when() {
   ((DAY <= today)) || WHEN+=" +$((DAY - today))d"
 }
 
-# split LEFT: sets H, M and S, zero-padded to one width. Rounded up: a second that has begun is shown.
+# split LEFT: sets H, M and S, of two digits or more. Rounded up: a second that has begun is shown.
 split() {
   local left=$((($1 + 99) / 100))
-  H=$((left / 3600))
-  local width=$((${#H} > 2 ? ${#H} : 2))
-  printf -v H '%0*d' "$width" "$H"
-  printf -v M '%0*d' "$width" "$((left % 3600 / 60))"
-  printf -v S '%0*d' "$width" "$((left % 60))"
+  printf -v H '%02d' "$((left / 3600))"
+  printf -v M '%02d' "$((left % 3600 / 60))"
+  printf -v S '%02d' "$((left % 60))"
 }
 
 # name_duration SECONDS: sets NAME to it, as "1h 20m 10s"
@@ -217,19 +217,31 @@ name_duration() {
 make_state_dir() {
   umask 077
   mkdir -p -- "$BASE" || fail "cannot make $BASE"
-  # Anyone can make the name in /tmp first.
-  if [[ $BASE != "${XDG_RUNTIME_DIR-}" ]] && [[ -L $BASE || ! -O $BASE ]]; then
+  # Anyone can make the name in /tmp first. In one look, as they could change it between two.
+  if [[ $BASE != "${XDG_RUNTIME_DIR-}" && $(LC_ALL=C stat -c '%u %F' -- "$BASE") != "$EUID directory" ]]; then
     fail "$BASE is not a directory of yours"
   fi
   mkdir -p -- "$STATE_DIR" || fail "cannot make $STATE_DIR"
+  [[ -r $STATE_DIR && -x $STATE_DIR ]] || fail "cannot read $STATE_DIR"
 }
 
-# read_state FILE: sets END, ENDS_AT, PID and NAME. Fails if it is no timer's, as one of another version.
+# read_birth PID: sets BIRTH to when that process started, in ticks since the boot: field 22 of its stat,
+# whose second can have spaces. With the id it tells a process from a later one, and from another's in a
+# container that shares the directory. Empty if there is none.
+read_birth() {
+  local line="" fields
+  { IFS= read -r line < "/proc/$1/stat"; } 2> /dev/null || true
+  read -ra fields <<< "${line##*) }"
+  BIRTH=${fields[19]-}
+}
+
+# read_state FILE: sets END, ENDS_AT, BORN, PID and NAME. Fails if it is no timer's, as one of another version.
 read_state() {
   local line
   { IFS= read -r line < "$1"; } 2> /dev/null || return 1
-  [[ $line =~ ^end=([0-9]{1,15})\ at=([0-9]{1,15})\ pid=([1-9][0-9]{0,9})\ ([0-9hms\ ]+)$ ]] || return 1
-  END=$((10#${BASH_REMATCH[1]})) ENDS_AT=$((10#${BASH_REMATCH[2]})) PID=${BASH_REMATCH[3]} NAME=${BASH_REMATCH[4]}
+  [[ $line =~ ^end=([0-9]{1,15})\ at=([0-9]{1,15})\ born=([0-9]+)\ pid=([1-9][0-9]{0,9})\ ([0-9hms\ ]+)$ ]] || return 1
+  END=$((10#${BASH_REMATCH[1]})) ENDS_AT=$((10#${BASH_REMATCH[2]})) BORN=${BASH_REMATCH[3]} PID=${BASH_REMATCH[4]}
+  NAME=${BASH_REMATCH[5]}
 }
 
 # claim: takes the first free id, and sets ID, STATE and LOCK. What is not a timer's is left alone.
@@ -251,7 +263,10 @@ claim() {
 
 # release: gives up the id. Another timer can have it, if the directory was made anew after a logout.
 release() {
-  if [[ -n $STATE && $STATE -ef /dev/fd/$LOCK ]]; then rm -f -- "$STATE"; fi
+  [[ -n $STATE ]] || return 0
+  # A file that stays is a dead timer's, once the lock is gone. That must not keep this one from ringing.
+  [[ ! $STATE -ef /dev/fd/$LOCK ]] || rm -f -- "$STATE" || true
+  exec {LOCK}>&-
   STATE=""
 }
 
@@ -267,7 +282,7 @@ read_ids() {
 
 # open_timer ID: opens its file as SEEN, and reads it. Fails if no timer has that id.
 open_timer() {
-  { exec {SEEN}< "$STATE_DIR/$1"; } 2> /dev/null || return 1
+  [[ -f $STATE_DIR/$1 ]] && { exec {SEEN}< "$STATE_DIR/$1"; } 2> /dev/null || return 1
   if ! flock -ns "$SEEN" && read_state "$STATE_DIR/$1"; then return 0; fi
   exec {SEEN}<&-
   return 1
@@ -293,8 +308,11 @@ list_timers() {
 kill_timer() {
   local status=0
   open_timer "$1" || return 1
-  kill -s TERM "$PID" 2> /dev/null || true
-  kill -s CONT "$PID" 2> /dev/null || true # a stopped one gets no other signal
+  read_birth "$PID"
+  if [[ $BIRTH == "$BORN" ]]; then
+    kill -s TERM "$PID" 2> /dev/null || true
+    kill -s CONT "$PID" 2> /dev/null || true # a stopped one gets no other signal
+  fi
   if flock -s -w 5 "$SEEN"; then
     echo "timer $1 cancelled"
   else
@@ -328,7 +346,7 @@ detach() {
     export TIMER_DETACHED=1
     exec setsid "$BASH" -- "$0" "$@" < /dev/null
   ) || fail "the timer did not start"
-  printf '%s\n' "$line"
+  printf '%s\n' "$line" || true # it runs, whether that can be printed or not
 }
 
 # let_go: of the caller's files, and of its directory, which could not be unmounted
@@ -338,7 +356,7 @@ let_go() {
   cd /
   for fd in "/proc/$$/fd"/*; do
     fd=${fd##*/}
-    ((fd < 3 || fd == 255)) || exec {fd}>&- # 255 is Bash's own, for the script
+    ((fd < 3)) || exec {fd}>&- # that of the script too: Bash moves it to another
   done
 }
 
@@ -349,16 +367,17 @@ paint() {
   fi
   ((FRAME == 0)) || printf '\e[4A'
   FRAME=1
-  printf '\r\e[2K %*s  %*s  %*s\n' "${#H}" H "${#H}" M "${#H}" S
+  printf '\r\e[2K %*s   M   S\n' "${#H}" H
   printf '\r\e[2K %s  %s  %s\n\r\e[2K\n\r\e[2Kends %s\n' "$H" "$M" "$S" "$WHEN"
 }
 
 ring() {
-  if ((NOTIFY)); then # -t 0: it never expires. A server that does not answer would hold it for ever.
+  if ((NOTIFY)); then # -t 0: it never expires. It waits for more than a minute if the server does not answer.
     timeout 5 notify-send -a timer -t 0 "Timer done" "$NAME is up (timer $ID)" > /dev/null 2>&1 &
   fi
   # nix/packages.nix sets TIMER_BELL. The terminal's bell, if there is a terminal, is the next best.
-  if ((BEEP)) && ! pw-play "${TIMER_BELL-}" > /dev/null 2>&1; then
+  # PipeWire without a device never ends. --foreground: a Ctrl-C ends it too.
+  if ((BEEP)) && ! timeout --foreground 5 pw-play "${TIMER_BELL-}" > /dev/null 2>&1; then
     { printf '\a' > /dev/tty; } 2> /dev/null || true
   fi
   wait
@@ -385,7 +404,8 @@ run_timer() {
   read_clock
   END=$((NOW + TOTAL * 100))
   ENDS_AT=$((CLOCK + TOTAL * 100))
-  printf 'end=%s at=%s pid=%s %s\n' "$END" "$ENDS_AT" "$$" "$NAME" > "$STATE" || fail "cannot write $STATE"
+  read_birth "$$"
+  printf 'end=%s at=%s born=%s pid=%s %s\n' "$END" "$ENDS_AT" "$BIRTH" "$$" "$NAME" > "$STATE" || fail "cannot write $STATE"
   chmod +t -- "$STATE" # the XDG specification: not to be cleaned up while it is old
   if ((BACKGROUND)); then
     when "$((TOTAL * 100))" "$ENDS_AT"
@@ -401,7 +421,7 @@ run_timer() {
     else
       split "$left"
       when "$left" "$ENDS_AT"
-      paint
+      paint 2> /dev/null || true              # it rings even if its output is a full disk
       step=$((left % 100 ? left % 100 : 100)) # to the next whole second
     fi
     ((left > 0)) || break

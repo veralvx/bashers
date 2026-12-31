@@ -184,7 +184,7 @@ lib.mapAttrs tool {
   timer = {
     description = "Countdown timer, in the foreground or the background";
     runtimeInputs = with pkgs; [
-      coreutils # cat chmod id mkdir rm sort timeout
+      coreutils # cat chmod mkdir rm sort stat timeout
       util-linux # flock setsid
       libnotify # notify-send
       pipewire # pw-play

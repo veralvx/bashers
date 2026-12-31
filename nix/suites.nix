@@ -61,6 +61,16 @@ in
       # sets the clock of one program
       env.FAKETIME_LIBRARY = "${pkgs.libfaketime}/lib/libfaketime.so.1";
       env.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
+      env.LOCALE_ARCHIVE = "${
+        pkgs.glibcLocales.override {
+          allLocales = false;
+          locales = [
+            "C.UTF-8/UTF-8"
+            "en_US.UTF-8/UTF-8"
+            "ps_AF/UTF-8"
+          ];
+        }
+      }/lib/locale/locale-archive";
     };
   typreview = with' [ pkgs.procps ] (raw "typreview"); # pgrep pkill
 }

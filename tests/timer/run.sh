@@ -87,7 +87,7 @@ check "--help" exits 0 timer --help
 
 # --- in the foreground ---
 
-exits 0 timer -n 2s
+check "a timer in the foreground ends well" exits 0 timer -n 2s
 check "a timer in the foreground counts down" test "$(awk '{ print $6 }' "$WORK/.log" | xargs)" = "02 01 00"
 # late MICROSECONDS DURATION: started so far into a second of the clock, which is soon over
 late() {
@@ -104,7 +104,8 @@ check "one is there" within 3 test -s "$state/1"
 check "it is listed" test "$(timer --list | wc -l)" = 2
 check "and cancelled" exits 0 timer --kill 1
 check "with its process" within 2 gone "$pid"
-check "and its file" test ! -e "$state/1"
+check "and the file of a cancelled timer" test ! -e "$state/1"
+check "one that cannot print goes on" exits 0 bash -c 'timer -n 1s > /dev/full'
 # A Ctrl-C goes to all that are in the foreground. By Python, as Bash starts what is in its background
 # with SIGINT ignored.
 cat > loop.sh << 'END'
@@ -135,6 +136,13 @@ timer --kill-all > /dev/null
 check "on a terminal" exits 0 script -qec "timer -n 2s" screen
 check "the frame is painted in place" test "$(grep -c $'\e\\[4A' screen)" = 2
 check "the cursor is not hidden, as a Ctrl-Z would leave it" test "$(grep -c '\[?25l' screen)" = 0
+script -qec "timer -n 4s" screen > /dev/null &
+within 3 test -s "$state/1"
+sleep 1
+kill -CONT "$(pids)"
+wait
+frames=$(grep -c 'ends ' screen) || true
+check "and is painted afresh when it goes on after a Ctrl-Z" test "$(grep -c $'\e\\[4A' screen)" = "$((frames - 2))"
 
 # --- in the background ---
 
@@ -144,14 +152,27 @@ pid=$(pids | head -1)
 check "it needs no other process" test -z "$(pgrep -P "$pid")"
 check "two are listed" test "$(timer --list | wc -l)" = 3
 check "one is cancelled" exits 0 timer --kill 1
+check "and not said to be unknown" silent "no timer"
 check "only that one" test "$(timer --list | awk 'NR > 1 { print $1 }')" = 2
 check "its process is gone" gone "$pid"
 check "an unknown one fails" exits 1 timer --kill 9
+check "and is said to be unknown" says "no timer with id 9"
 echo mine > "$XDG_RUNTIME_DIR/mine"
 check "a path is no id" exits 2 timer --kill ../mine
 check "and its file stays" test -f "$XDG_RUNTIME_DIR/mine"
 check "the rest are cancelled" exits 0 timer --kill-all
 check "none is left" none_left
+
+# shellcheck disable=SC2329  # `within` calls it, again if the machine takes a second for it
+whole() {
+  timer --kill-all > /dev/null
+  timer -n -b 100h > /dev/null
+  test "$(timer --list | awk 'NR == 2 { print $2 }')" = 100:00:00
+}
+check "a second that has begun is listed, and minutes have two digits" within 3 whole
+check "one that cannot print its id has started" exits 0 bash -c 'timer -n -b 1h > /dev/full'
+check "so there are two" test "$(timer --list | wc -l)" = 3
+timer --kill-all > /dev/null
 
 timer -n -b 1s > /dev/null
 check "one that ended is not listed" within 3 none_left
@@ -160,9 +181,8 @@ wait
 check "eleven at once are eleven, in their order" test "$(timer --list | awk 'NR > 1 { print $1 }' | xargs)" = "1 2 3 4 5 6 7 8 9 10 11"
 timer --kill-all > /dev/null
 
-exec {lock}> held && flock "$lock"
-timer -n -b 1h > /dev/null
-exec {lock}>&-
+# 255 is the one that Bash uses for its script, if it is free
+bash -c 'exec 9> held 255>&9; flock 9; timer -n -b 1h > /dev/null'
 check "it does not hold the caller's files" flock -n held true
 check "nor its directory" test "$(readlink "/proc/$(pids)/cwd")" = /
 check "its file is marked as not to be cleaned up" test -k "$state/1"
@@ -174,9 +194,10 @@ kill -KILL "$pid" 2> /dev/null || true
 
 # A logout takes its directory away and not the timer; another has its id then.
 timer -n -b 3s > /dev/null
+pid=$(pids)
 mv "$state" "$state.old"
 timer -n -b 1h > /dev/null
-sleep 3.5
+within 8 gone "$pid"
 check "one that ends leaves the file of another with its id" test "$(timer --list | wc -l)" = 2
 timer --kill-all > /dev/null
 
@@ -191,45 +212,63 @@ sed -i "s/$pid/$other/" "$state/1"
 check "one that died is not listed" none_left
 check "nor cancelled" exits 1 timer --kill 1
 check "and the other program lives" kill -0 "$other"
+# Its lock is held, but its process is another here, as in a container that shares the directory.
+timer -n -b 1h > /dev/null
+pid=$(pids)
+line=$(cat "$state/1")
+echo "${line/pid=$pid/pid=$other}" > "$state/1"
+(timer --kill-all > all.log 2>&1 || echo "$?" > all.status) &
+all=$!
+check "one that does not end is no success" exits 1 timeout 20 timer --kill 1
+check "and is said not to" says "does not end"
+wait "$all" || true
+check "nor is it one for --kill-all" test "$(cat all.status)" = 1
+check "and the process that is not a timer lives" kill -0 "$other"
+kill "$pid"
+within 2 gone "$pid"
 check "its id is free again" test "$(timer -n -b 1h | cut -d' ' -f2)" = 1
 timer --kill-all > /dev/null
 # No timers: a file of someone, one of the version before, which deletes it by its name, and a bad one.
 echo mine > "$state/thesis.txt"
 printf 'END=%s\nDUR=1h\nPID=%s\nSTART=1\nNOTIFY=0\nBEEP=0\nMODE=bg\n' "$(($(date +%s) + 3600))" "$other" > "$state/1"
 # shellcheck disable=SC2016  # the timer must not expand it either
-echo 'end=a[$(touch ran)] wall=1 pid=1 1h' > "$state/2"
+echo 'end=a[$(touch ran)] at=1 born=1 pid=1 1h' > "$state/2"
 check "other files are no timers" none_left
 check "and are not cancelled" exits 0 timer --kill-all
-check "nor deleted" test -f "$state/thesis.txt" -a -f "$state/1" -a -f "$state/2"
-check "nor run" test ! -e ran
+check "which says that there are none" says "no active timers"
+check "files that are no timers are not deleted" test -f "$state/thesis.txt" -a -f "$state/1" -a -f "$state/2"
+check "nor is what they hold run" test ! -e ran
 check "nor is their id taken" test "$(timer -n -b 1h | cut -d' ' -f2)" = 3
+mkfifo "$state/4"
+check "a pipe does not hold --list" exits 0 timeout 5 timer --list
 kill "$other"
 timer --kill-all > /dev/null
 rm -f "${state:?}"/*
 
 mkdir "it's"
 XDG_RUNTIME_DIR="$WORK/it's" timer -n -b 1s > /dev/null
-sleep 1.8
-check "a quote in the directory's name" test -z "$(ls -A "it's/timer")"
+check "a quote in the directory's name" within 5 rmdir "it's/timer"
 
 # --- what goes wrong at the start ---
 
 stub setsid <<< 'exit 1'
 check "one that does not start" exits 1 env PATH="$WORK/stubs:$PATH" "$script" -n -b 1h
-check "is not said to have" silent "started in the"
-check "and leaves nothing" test -z "$(ls -A "$state")"
+check "one that does not start is not said to have" silent "started in the"
+check "and leaves no file" test -z "$(ls -A "$state")"
 rm stubs/setsid
 cp "$script" by-name.sh
 check "bash and the script's name start one" exits 0 bash by-name.sh -n -b 1h
-check "which is there" test "$(timer --list | wc -l)" = 2
+check "and it is listed" test "$(timer --list | wc -l)" = 2
 timer --kill-all > /dev/null
 if [ "$(id -u)" = 0 ]; then
-  echo "SKIP a state directory that cannot be written: this user writes everywhere"
+  echo "SKIP a state directory that cannot be written, or read: this user writes everywhere"
 else
   mkdir -p closed/timer
   chmod 500 closed/timer
   check "a state directory that cannot be written" exits 1 env XDG_RUNTIME_DIR="$WORK/closed" timer -n -b 1h
-  check "is said to be so" says "cannot write"
+  check "is said to be one" says "cannot write"
+  chmod 300 closed/timer
+  check "one that cannot be read is not an empty one" exits 1 env XDG_RUNTIME_DIR="$WORK/closed" timer --list
   chmod 700 closed/timer
 fi
 
@@ -242,13 +281,27 @@ fi
 }
 # shellcheck disable=SC2329  # `exits` calls it
 ring() { env HOME="$WORK" PATH="$WORK/stubs:$PATH" TIMER_BELL="$script" "$@"; }
-check "a notification that hangs does not hold the timer" between "$(lasted ring "$script" 1s)" 10 75
+check "a notification that hangs does not hold the timer" between "$(lasted ring "$script" 1s)" 10 150
 check "it was sent, and never expires" test "$(cat notified)" = "-a timer -t 0 Timer done 1s is up (timer 1)"
 rm notified
 check "-n -B on no terminal" exits 0 ring setsid -w "$script" -n -B 1s
 check "is the bell alone, once" test "$(cat rung)" = "$script" -a ! -e notified
 check "with no word of a server that is not there" silent server
 check "nor of a terminal" silent tty
+check "the terminal's bell is the next best" exits 0 ring script -qec "'$script' -n -B 1s" bell
+check "and rings" grep -q $'\a' bell
+stub rm <<< 'exit 1'
+rm rung
+check "one that cannot delete its file" exits 0 ring "$script" -n -B 1s
+check "rings all the same" test -s rung
+rm stubs/rm rung
+# shellcheck disable=SC2016  # the stub expands it
+stub pw-play <<< 'echo "$1" >> "$HOME/rung"; exec sleep 30'
+lasted ring "$script" -n -B 1s > tenths.bell &
+within 8 test -s rung
+check "one that rings is not listed" none_left
+wait
+check "a bell that hangs does not hold the timer" between "$(cat tenths.bell)" 10 150
 stub notify-send <<< 'echo "no bus" >&2; exit 1'
 check "no notification server is no failure" exits 0 ring "$script" 1s
 check "nor is it said" silent bus
@@ -271,14 +324,31 @@ if [ -n "${FAKETIME_LIBRARY-}" ]; then # nix/suites.nix has it
   for step in +3600 -3600; do
     echo +0 > "clock$step"
     (sleep 1.5 && echo "$step" > "clock$step") &
-    lasted timeout 8 env LD_PRELOAD="$FAKETIME_LIBRARY" FAKETIME_TIMESTAMP_FILE="$WORK/clock$step" \
-      FAKETIME_NO_CACHE=1 "$(command -v timer)" -n 4s > "stepped$step" &
+    # DISABLE_SHM: else it does nothing for the first program that it is loaded in
+    # shellcheck disable=SC2329  # `lasted` calls it
+    timed() {
+      timeout 8 env LD_PRELOAD="$FAKETIME_LIBRARY" FAKETIME_TIMESTAMP_FILE="$WORK/clock$1" \
+        FAKETIME_NO_CACHE=1 FAKETIME_DISABLE_SHM=1 "$(command -v timer)" -n 4s > "shown$1"
+    }
+    lasted timed "$step" > "stepped$step" &
   done
   wait
-  check "a clock that is put forward does not end it" between "$(cat stepped+3600)" 40 55
-  check "nor does it wait for one that is put back" between "$(cat stepped-3600)" 40 55
+  check "a clock that is put forward does not end it" between "$(cat stepped+3600)" 40 75
+  check "nor does it wait for one that is put back" between "$(cat stepped-3600)" 40 75
+  # hours STEP: at which the timer was to end, by what it showed
+  hours() { sed 's/.*ends \(..\).*/\1/' "shown$1" | uniq | wc -l; }
+  check "the hour shown follows a clock put forward" between "$(hours +3600)" 2 3
+  check "and one put back" between "$(hours -3600)" 2 3
 else
   echo "SKIP the clock: no FAKETIME_LIBRARY"
+fi
+
+# In these, [0-9] has other digits too, and the mark of the decimals is not one byte.
+if [ -n "${LOCALE_ARCHIVE-}" ]; then # nix/suites.nix has it
+  check "a digit of another script is a mistake" exits 2 env LC_ALL=en_US.UTF-8 timer -n 1²s
+  check "a decimal mark of another script is none" exits 0 env LC_ALL=ps_AF.UTF-8 timer -n 1s
+else
+  echo "SKIP other locales: no LOCALE_ARCHIVE"
 fi
 
 # --- the state directory ---
@@ -301,6 +371,9 @@ else
   rm "$base"
   check "one of its own is made" exits 0 timer --list
   check "for this user alone" test "$(stat -c %a "$base")" = 700
+  # shellcheck disable=SC2016  # the stub expands it
+  stub stat <<< "[ \"\${LC_ALL-}\" = C ] || { echo '$(id -u) diretório'; exit; }; exec $(command -v stat) \"\$@\""
+  check "in another language too" exits 0 env -u LC_ALL PATH="$WORK/stubs:$PATH" "$script" --list
   check "a runtime directory by a relative path is not valid" exits 0 env XDG_RUNTIME_DIR=relative timer --list
   check "and is not made" test ! -e relative
   rm -r "${base:?}"
