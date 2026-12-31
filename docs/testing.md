@@ -32,8 +32,11 @@ pixels than a JPEG or img2pdf takes, and beside another user's directories; `car
 real crates.io; a disk replaced while a tool asks; a stick that lies about its size or its writes;
 file systems that cannot hold what ext4 does, such as FAT. Of `flash`: the lock of another process,
 a mount in another namespace, an image on a device above the target, an empty image, an `umount`
-that fails. Of `persist`: two partitions that appear at once, swap, device-mapper, a pipe that
-answers, and the unmounting of what a desktop mounted.
+that fails. Of `persist`: the start of a live system from what it makes, which was tried by hand
+([docs/tools.md](tools.md#what-persist-makes)), the lock of another process, a kernel without diskseq,
+sectors of 4 KiB, a disk past 2 TiB, a table that is neither MBR nor GPT, an ISO or a partition that
+cannot be read, a partition that another program makes while it asks, an `umount` that fails, and a run
+without root.
 
 Adding a stub or a fixture:
 

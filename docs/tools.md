@@ -78,16 +78,74 @@ Both take a whole disk and refuse:
 Both ask the kernel too, before the first write: a btrfs of several disks is mounted under the name
 of one, and `findmnt` does not name the others.
 
-`flash` also refuses a disk that is write-protected, smaller than the image, or in use as swap, where
-`persist` turns that swap off.
+Both refuse a disk that is write-protected or in use as swap, and `flash` one smaller than the image.
 
 After the answer the disk is inspected again, as it can be mounted, or replaced by another, while the
 question waits. `flash` reads back what it wrote, and compares. It stops if the image has changed
-since it started: one still being downloaded would be written further than it is compared. `persist`
-formats the partition that was not there before, and refuses if there are two.
+since it started: one still being downloaded would be written further than it is compared.
 
-`persist` appends the partition Debian's `live-boot` looks for. Other distributions' live images,
-NixOS's among them, use other mechanisms.
+### What persist makes
+
+Each of these systems looks for its changes in its own way, and only when the kernel's command line says
+so. An ISO is read-only, so `persist` cannot add that to its menu: it says what to add.
+It knows the system by the names at the root of the ISO, which `xorriso` reads without mounting it, and
+refuses one that it does not know: a partition that nothing uses would be a false promise.
+
+| At the root           | Started by                | Label          | In the partition          | Source                          |
+| --------------------- | ------------------------- | -------------- | ------------------------- | ------------------------------- |
+| `/live`               | live-boot: Debian, Kali   | `persistence`  | `persistence.conf`        | [live-boot], [persistence.conf] |
+| `/casper`             | casper: Ubuntu, Mint      | `writable`     | nothing                   | [casper]                        |
+| `/arch`               | archiso: Arch, CachyOS    | `persistence`  | nothing                   | [archiso]                       |
+| `/LiveOS`             | dracut: Fedora, AlmaLinux | `live-overlay` | `overlay/`, `ovlwork/`    | [dmsquash-live]                 |
+| `/nix-store.squashfs` | NixOS                     | `live-home`    | `nixos/`, its user's home | [iso-image.nix], [mount-extra]  |
+
+- live-boot and casper look for those labels; the others take any, so it says what the partition holds.
+- Fedora's dracut waits for a key at the start if the two directories are not there.
+- The kernel and the initramfs always come from the ISO: one that is upgraded is never started.
+- NixOS keeps only `/home`. Its initramfs has no driver for ext4, Btrfs or XFS, so the root cannot be on
+  the partition, and the store stays in memory. The home is made beforehand, as the partition is mounted
+  over the one that the system makes.
+- `/LiveOS` alone does not tell: Artix has it too, so the menu must have dracut's `rd.live.image`.
+- openSUSE is told from Fedora by its menu, which asks for persistence, and [kiwi] makes a partition for
+  it at the first start. Ubuntu's casper makes one too, which it uses for logs until `persistent` is
+  given: `persist` then has nothing to make, and says what to add.
+- Tails is refused, as its ISO has no partition table. Its menu turns live-boot's persistence off.
+- Manjaro is refused: its miso reads `cow_label`, but writes the changes to memory.
+
+Debian 13, Mint 22.3, Arch 2026.12, Fedora 45, and NixOS 26.05 and 26.11 were started twice from such a
+partition in a virtual machine: what the first start wrote, the second found.
+
+A medium's check that covers its first sectors fails once a partition is added, as they hold the table.
+Fedora's menu starts with one by default, and the start [stops][dmsquash-live] when it fails.
+
+### How persist makes it
+
+The partition starts after the image and after every other partition, and takes the rest of the disk. The
+free space that `sfdisk` finds by itself can be a gap of some KiB between the two.
+
+The file system is written first, into the free space, and the partition added last. So a failure before
+that leaves the disk's partitions as they were, and no program sees a partition that is not ready.
+`mkfs.ext4 -d` fills it, so it is never mounted. It keeps its journal, as sticks are pulled out.
+
+The disk is [locked][block-device-locking] meanwhile, so that udev and udisks leave it alone. The number
+that the kernel gives each disk when it appears ([diskseq]) tells whether it is still the one that was
+shown: it takes Linux 5.15.
+
+`sfdisk` is not given `--force`, which would write to a disk in use, nor `--wipe`, which would erase the
+signature of the ISO. In a GPT's protective MBR it empties all entries but the first. Ubuntu has an active
+one there, for a [BIOS that wants it][lp-1922342], so it is put back.
+
+[archiso]: https://gitlab.archlinux.org/archlinux/mkinitcpio/mkinitcpio-archiso/-/blob/master/docs/README.bootparams
+[block-device-locking]: https://systemd.io/BLOCK_DEVICE_LOCKING
+[casper]: https://git.launchpad.net/ubuntu/+source/casper/tree/scripts/casper-helpers
+[diskseq]: https://www.kernel.org/doc/Documentation/ABI/testing/sysfs-block
+[dmsquash-live]: https://github.com/dracut-ng/dracut-ng/blob/main/modules.d/70dmsquash-live/dmsquash-live-root.sh
+[iso-image.nix]: https://github.com/NixOS/nixpkgs/blob/master/nixos/modules/installer/cd-dvd/iso-image.nix
+[kiwi]: https://github.com/OSInside/kiwi/blob/master/dracut/modules.d/55kiwi-live/kiwi-live-lib.sh
+[live-boot]: https://salsa.debian.org/live-team/live-boot/-/blob/master/components/9990-misc-helpers.sh
+[lp-1922342]: https://bugs.launchpad.net/ubuntu/+source/casper/+bug/1922342
+[mount-extra]: https://www.freedesktop.org/software/systemd/man/latest/systemd-fstab-generator.html
+[persistence.conf]: https://manpages.debian.org/stable/live-boot-doc/persistence.conf.5.en.html
 
 ## sax
 

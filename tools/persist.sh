@@ -1,323 +1,401 @@
 #!/usr/bin/env bash
+#
+# persist — make a live USB stick keep its changes. Why it works as it does: docs/tools.md.
 
-# Strict mode: exit on error, exit on undeclared variables, fail pipelines
 set -euo pipefail
-# Ensure command substitutions inherit the errexit (-e) trap to prevent silent failures
 shopt -s inherit_errexit
+export LC_ALL=C # the output of the programs is read below
 
-# PATH is not set here: that would override the store paths the package
-# prepends. It is exactly the declared closure (docs/packaging.md).
+PROG=${0##*/}
+
+# In sectors of 512 bytes, the only size that is accepted
+MIB=2048
+MIN_SIZE=$((64 * MIB))
 
 DEV=""
-TMP_MOUNT=""
+WORK="" # a directory of our own
+# What inspect finds
+NODES=() # the disk and its partitions
+SYSTEM="" LABEL="" OPTION="" KEPT=""
+TABLE=""       # dos or gpt
+READY=""       # the partition that the system uses already
+START=0 SIZE=0 # of the partition to be made
 
+usage() {
+  cat << EOF
+$PROG — make a live USB stick keep its changes
+
+Usage: $PROG -d DEVICE
+
+DEVICE is the whole disk, such as /dev/sdb, on which the ISO image of a live system was written. The
+space that the image leaves free becomes a partition, in which that system keeps the changes. What is
+on the disk stays as it is. $PROG shows what it will do, and asks first.
+
+Options:
+  -d, --dev DEVICE  the disk
+  -h, --help        show this help
+
+  A value can follow its option after an '=' too.
+
+The systems, told apart by what the image holds, and what to add to the kernel's command line at every
+start for them to use the partition:
+
+  Debian, Kali      persistence (Kali's menu has an entry with it)
+  Ubuntu, Mint      persistent
+  Arch              cow_label=persistence
+  Fedora            rd.live.overlay=LABEL=live-overlay:/overlay
+  NixOS             systemd.mount-extra=LABEL=live-home:/home:ext4
+
+and those derived from them. NixOS keeps only /home, the others every change. openSUSE needs none of
+this: it makes its own partition at the first start.
+
+Adding a partition changes the disk, so a check of the whole medium, such as the one in Fedora's menu,
+fails from then on.
+
+Exit status: 0 if the system has its partition, now or already, or the answer was not yes; 1 if the
+disk is refused, or it fails; 2 for a mistake in the options.
+EOF
+}
+
+err() { printf '%s: %s\n' "$PROG" "$*" >&2; }
 die() {
-  printf 'FATAL: %s\n' "$1" >&2
+  err "$*"
+  echo "Try '$PROG --help' for usage." >&2
+  exit 2
+} # usage error
+fail() {
+  err "$*"
   exit 1
 }
 
-usage() {
-  printf 'Usage: %s --dev <target_device>\n' "$0"
-  printf 'Example: %s --dev /dev/sdb\n' "$0"
-  exit "${1:-1}"
+# ---------- options ----------
+
+parse_args() {
+  while (($# > 0)); do
+    case $1 in
+      -d | --dev)
+        [[ -n ${2-} ]] || die "option '$1' requires a value"
+        [[ $2 != -* ]] || die "option '$1' was given '$2', which looks like another option"
+        DEV=$2
+        shift
+        ;;
+      -d=* | --dev=*)
+        DEV=${1#*=}
+        [[ -n $DEV ]] || die "option '${1%%=*}' requires a value"
+        ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      -*) die "unknown option: $1" ;;
+      *) die "unexpected argument: '$1'" ;;
+    esac
+    shift
+  done
+  [[ -n $DEV ]] || die "no disk given"
 }
 
-# --- CLEANUP & TRAPS ---
-# shellcheck disable=SC2317,SC2329  # invoked only via trap: 2317=body unreachable, 2329=defn (split in shellcheck 0.10)
-cleanup() {
-  set +e
+# ---------- what is on the disk ----------
 
-  if [[ -n "${TMP_MOUNT:-}" ]] && mountpoint -q "$TMP_MOUNT" 2> /dev/null; then
-    umount -- "$TMP_MOUNT" || true
-  fi
-  if [[ -n "${TMP_MOUNT:-}" ]] && [[ -d "$TMP_MOUNT" ]]; then
-    rmdir -- "$TMP_MOUNT" || true
-  fi
+# The names and mount points of lsblk, findmnt and swapon have their blanks as \x20.
+decode() { printf '%b' "$1"; }
+
+# identity: of this disk, plugged in this time.
+identity() {
+  local id
+  id=$(blockdev --getdiskseq --getsize64 "$DEV") && [[ -n $id ]] || fail "cannot identify $DEV, which takes Linux 5.15"
+  printf '%s' "$id"
 }
 
-# POSIX-Compliant Signal Handling
-trap cleanup EXIT
-trap 'trap - INT; kill -s INT $$' INT
-trap 'trap - TERM; kill -s TERM $$' TERM
+# inspect: refuses a disk that is not free, or not one to add the partition to. Changes nothing.
+inspect() {
+  inspect_use
+  inspect_image
+  inspect_table
+}
 
-# --- DEPENDENCY CHECK ---
-for cmd in sfdisk lsblk mkfs.ext4 partprobe blockdev udevadm wipefs mount umount sort realpath grep head mktemp swapon swapoff findmnt mountpoint chown chmod sync; do
-  if ! command -v "$cmd" > /dev/null 2>&1; then
-    die "Required command '$cmd' is not installed or not in PATH."
-  fi
-done
+inspect_use() {
+  local list name type mounts mount swaps swap
+  [[ $(blockdev --getro "$DEV") == 0 ]] || fail "$DEV is write-protected"
+  list=$(lsblk -nrpo NAME,TYPE -- "$DEV") || fail "cannot list what is on $DEV"
+  NODES=()
+  while read -r name type; do
+    name=$(decode "$name")
+    # A list of the good kinds: of the bad, the next one would get through.
+    [[ $type == @(disk|part|loop) ]] || fail "$DEV has $name on it, of type $type: close that first"
+    NODES+=("$name")
+  done <<< "$list"
 
-# --- ARGUMENT PARSING ---
-while [[ $# -gt 0 ]]; do
-  case $1 in
-    --dev)
-      [[ ${2:-} != "" && ${2:-} != --* ]] || die "Missing device path for --dev"
-      DEV=$2
-      shift 2
+  swaps=$(swapon --show=NAME --noheadings --raw) || fail "cannot list the swap in use"
+  for name in "${NODES[@]}"; do
+    while read -r swap; do
+      swap=$(decode "$swap")
+      [[ -z $swap || ! $swap -ef $name ]] || fail "$name is in use as swap: this looks like a system's disk"
+    done <<< "$swaps"
+    mounts=$(mounts_of "$name")
+    while read -r mount; do
+      mount=$(decode "$mount")
+      case $mount in
+        "" | /media/* | /run/media/* | /var/run/media/*) ;;
+        *) fail "$name is mounted at $mount, which is not where a desktop mounts a stick: unmount it first" ;;
+      esac
+    done <<< "$mounts"
+  done
+}
+
+# mounts_of NODE: findmnt exits 1 for none, and for a failure too, which await_free backs up.
+mounts_of() { findmnt -rno TARGET -S "$1" || (($? == 1)); }
+
+# inspect_image: sets SYSTEM, LABEL, OPTION and KEPT.
+inspect_image() {
+  local root
+  SYSTEM="" LABEL=persistence KEPT="every change"
+  # isosize exits 0 without one too.
+  [[ $(blkid -p -n iso9660 -s TYPE -o value -- "$DEV") == iso9660 ]] ||
+    fail "there is no ISO image on $DEV: write one first, with flash for instance"
+  root=$(xorriso -no_rc -report_about FAILURE -indev "stdio:$DEV" -find / -maxdepth 1 2> /dev/null) ||
+    fail "cannot read the ISO image on $DEV"
+  case $'\n'${root//\'/}$'\n' in
+    *$'\n/live\n'*) SYSTEM=Debian OPTION=persistence ;;
+    *$'\n/casper\n'*) SYSTEM=Ubuntu OPTION=persistent LABEL=writable ;;
+    *$'\n/arch\n'*) SYSTEM=Arch OPTION=cow_label=persistence ;;
+    *$'\n/LiveOS\n'*)
+      boot_menu || fail "cannot read the menu of the ISO image on $DEV"
+      if grep -q 'rd\.live\.overlay\.persistent' "$WORK/menu"; then
+        fail "$DEV holds an openSUSE: it makes its own partition when it is started, and needs nothing"
+      elif grep -q 'rd\.live\.image' "$WORK/menu"; then # not Artix, which has the directory too
+        SYSTEM=Fedora OPTION=rd.live.overlay=LABEL=live-overlay:/overlay LABEL=live-overlay
+      fi
       ;;
-    --dev=*)
-      DEV=${1#*=}
-      [[ -n "$DEV" ]] || die "Missing device path for --dev"
-      shift
-      ;;
-    -h | --help)
-      usage 0
-      ;;
-    --)
-      shift
-      break
-      ;;
-    *)
-      die "Unknown parameter passed: $1"
+    *$'\n/nix-store.squashfs\n'*)
+      SYSTEM=NixOS OPTION=systemd.mount-extra=LABEL=live-home:/home:ext4 LABEL=live-home
+      KEPT="only /home"
       ;;
   esac
-done
-
-# --- PRE-FLIGHT SECURITY CHECK ---
-if ((EUID != 0)); then
-  die "This pipeline must be executed as root (e.g., sudo persist ...)"
-fi
-
-# --- VALIDATION ---
-[[ -n "$DEV" ]] || usage
-
-[[ -b "$DEV" ]] || die "Target device '$DEV' is not a valid block device."
-
-# Canonicalize paths to prevent symlink bypass attacks
-DEV=$(realpath -- "$DEV")
-
-# --- CRITICAL SAFETY CHECKS ---
-
-# 1. Device Architecture Whitelist (Prevents bricking parts, LVMs, or crypts)
-DEV_TYPE=$(lsblk -nd -o TYPE -- "$DEV" 2> /dev/null || true)
-if [[ "$DEV_TYPE" != "disk" && "$DEV_TYPE" != "loop" ]]; then
-  die "'$DEV' is a '$DEV_TYPE', not a raw disk. Persistence must be appended to the base block device (e.g., /dev/sdb)."
-fi
-
-# Identity of the target: device number, model, serial, size. Taken before the
-# disk is shown and compared after the answer, so that a replug that reshuffles
-# /dev/sdX names in between is detected. No lock, unlike flash: sfdisk takes the
-# disk's own (--lock), and would wait for ours.
-device_identity() {
-  lsblk -nrdo 'MAJ:MIN,MODEL,SERIAL,SIZE' -- "$DEV" 2> /dev/null || true
+  [[ -n $SYSTEM ]] || fail "the ISO image on $DEV is of no live system that $PROG knows (see --help)"
 }
 
-# 2/3. Topology enumeration + the two safety guards, as ONE function so it can
-# run TWICE. flash.sh does the same: the first call is fail-fast UX before the
-# operator is asked anything, the second closes the confirm-to-write TOCTOU
-# window, because a partition can be mounted (by udisks2, by a desktop, by hand)
-# while the prompt sits open. The
-# previous version enumerated ONCE before the prompt and then unmounted from
-# that stale list afterwards — so a mount that appeared during the prompt was
-# neither guarded nor unmounted, while a comment claimed the race was
-# "eliminated". Populates the global DEV_NODES the unmount loop iterates.
-inspect_device_topology() {
-  local raw node_entry node_path node_type mnt _
-  local -a sys_mounts
+# boot_menu: puts GRUB's menu in $WORK/menu. AlmaLinux 9 has only the second. Read as text, never
+# extracted: that would make the links and directories of the stick, which can be anyone's, as root. One
+# past 1 MiB, which no menu is, breaks the pipe and so is refused.
+boot_menu() {
+  local menu
+  for menu in /boot/grub2/grub.cfg /EFI/BOOT/grub.cfg; do
+    xorriso -no_rc -report_about FAILURE -osirrox on -indev "stdio:$DEV" -concat append - "$menu" -- 2> /dev/null |
+      head -c 1M > "$WORK/menu" && return
+  done
+  return 1
+}
 
-  if ! raw=$(lsblk -nrpo NAME,TYPE -- "$DEV" 2> /dev/null); then
-    die "Failed to enumerate device topology for $DEV"
-  fi
-  mapfile -t DEV_NODES <<< "$raw"
+# table: a line with the kind of the table, and one with "NODE START SIZE" for each partition; fails
+# without a table.
+table() {
+  local dump line
+  dump=$(sfdisk --dump "$DEV" 2> /dev/null) || return 1
+  while read -r line; do
+    if [[ $line =~ ^label:\ (.*) ]]; then
+      echo "${BASH_REMATCH[1]}"
+    elif [[ $line =~ ^(/[^ ]+)\ *:\ start=\ *([0-9]+),\ size=\ *([0-9]+) ]]; then
+      echo "${BASH_REMATCH[*]:1:3}"
+    fi
+  done <<< "$dump"
+}
 
-  for node_entry in "${DEV_NODES[@]}"; do
-    read -r node_path node_type _ <<< "$node_entry"
-    [[ -n "$node_path" ]] || continue
-
-    # ALLOW-LIST, not block-list (`lvm|crypt|raid*|mpath` would silently pass
-    # dm, dmraid, linear, stratis and anything added upstream later). The only
-    # node types a persistence target may carry are the disk itself, its partitions and
-    # loop devices; everything else means an upper block layer is actively
-    # consuming this device. flash.sh carries the same allow-list and the
-    # same reasoning — enumerating "bad" types by name is how new stack
-    # types slip through, and this tool rewrites a partition table.
-    case "$node_type" in
-      disk | part | loop) ;;
-      *)
-        die "Target device '$DEV' contains an active stacked block volume ($node_type on $node_path). Deactivate it first (e.g. vgchange -an / cryptsetup close / mdadm --stop). Aborting."
-        ;;
-    esac
-
-    # ALLOW-LIST for mounts too, and this is the sharper of the two fixes.
-    # The old guard refused only `/` and `/boot`, so a disk carrying a
-    # mounted /home, /var, /nix or /srv passed inspection — and Step 1 then
-    # UNMOUNTED it and rewrote the partition table underneath a running
-    # system. Only canonical removable-media paths are auto-unmountable;
-    # anything else is presumed to be system or user data and aborts with a
-    # manual-remediation message, exactly as flash.sh does.
-    mapfile -t sys_mounts < <(findmnt -rn -S "$node_path" -o TARGET 2> /dev/null || true)
-    for mnt in "${sys_mounts[@]}"; do
-      [[ -n "$mnt" ]] || continue
-      mnt="$(printf '%b_' "$mnt")"
-      mnt="${mnt%_}"
-
-      case "$mnt" in
-        /media | /media/* | /run/media | /run/media/* | /var/run/media | /var/run/media/*)
-          # Safe: standard removable-media mount point; Step 1 may unmount it.
-          ;;
-        *)
-          die "Target '$DEV' is mounted at '$mnt' (not a standard removable path). Refusing to auto-unmount potential system data. Unmount manually and retry."
-          ;;
-      esac
+# inspect_table: sets TABLE, READY, START and SIZE.
+inspect_table() {
+  local parts node start size label end limit count=0 rc
+  [[ $(blockdev --getss "$DEV") == 512 ]] || fail "the sectors of $DEV are not of 512 bytes, as those of a live image"
+  parts=$(table) || fail "$DEV has no partition table: its image was not made for a USB stick"
+  end=$(isosize "$DEV")
+  ((end > 0)) || fail "cannot tell where the ISO image on $DEV ends"
+  end=$(((end + 511) / 512))
+  READY=""
+  {
+    read -r TABLE
+    while read -r node start size; do
+      rc=0
+      label=$(blkid -p -O $((start * 512)) -S $((size * 512)) -s LABEL -o value -- "$DEV") || rc=$?
+      ((rc == 0 || rc == 2)) || fail "cannot tell what is in $node" # 2: nothing that it knows
+      [[ $label != "$LABEL" ]] || READY=$node
+      ((start + size <= end)) || end=$((start + size))
+      ((${node##*[!0-9]} > 4)) || count=$((count + 1)) # from 5 they are in an extended one
     done
+  } <<< "$parts"
+  [[ -z $READY ]] || return 0
+  limit=$(blockdev --getsz "$DEV")
+  case $TABLE in
+    gpt) limit=$((limit - MIB)) ;; # its copy is at the end
+    dos)
+      ((count < 4)) || fail "$DEV has four partitions, and its table takes no more"
+      ((limit <= 1 << 32)) || limit=$((1 << 32))
+      ;;
+    *) fail "the partition table of $DEV is of another kind, $TABLE" ;;
+  esac
+  START=$(((end + MIB - 1) / MIB * MIB))
+  SIZE=$(((limit - START) / MIB * MIB))
+  ((SIZE >= MIN_SIZE)) || fail "there are no $((MIN_SIZE / MIB)) MiB free on $DEV after the image and its partitions"
+}
+
+# ---------- the partition ----------
+
+cleanup() { [[ -z $WORK ]] || rm -rf -- "$WORK"; }
+
+# on_signals: one ends the program as if it were not caught, once it has cleaned up.
+on_signals() {
+  local signal
+  # shellcheck disable=SC2064  # the name is expanded now on purpose
+  for signal in HUP INT TERM; do trap "cleanup; trap - EXIT $signal; kill -s $signal \$\$" "$signal"; done
+}
+
+confirm() {
+  local answer=""
+  echo "$DEV holds a live system, $SYSTEM or one derived from it:"
+  echo
+  lsblk -o NAME,SIZE,TRAN,MODEL,SERIAL,LABEL,MOUNTPOINTS -- "$DEV"
+  echo
+  echo "A partition of $((SIZE / MIB)) MiB will be made in the space after the image, and formatted as ext4."
+  echo "It keeps $KEPT, if you add an option at every start: $PROG shows it at the end."
+  echo "What is on the disk stays."
+  [[ $LABEL != live-overlay ]] || echo "The test of the medium that its menu offers will fail from then on, and stop the start."
+  # Not stdin, so that a pipe cannot answer. Only opening it tells whether there is a terminal.
+  { : < /dev/tty; } 2> /dev/null || fail "there is no terminal to ask on"
+  read -rp "Type 'yes' to continue: " answer < /dev/tty || true
+  [[ $answer == yes ]] && return
+  echo "Nothing was changed."
+  exit 0
+}
+
+unmount_all() {
+  local node mounts mount
+  for node in "${NODES[@]}"; do
+    mounts=$(mounts_of "$node" | tac)
+    while read -r mount; do
+      [[ -n $mount ]] || continue
+      mount=$(decode "$mount")
+      umount -- "$mount" || fail "cannot unmount $mount"
+    done <<< "$mounts"
   done
 }
 
-# Pre-flight inspection, so an impossible target fails before the operator is
-# asked to type anything.
-inspect_device_topology
-
-# --- WARNING & CONFIRMATION ---
-IDENTITY_AT_CONFIRM=$(device_identity)
-printf '===========================================================\n'
-printf 'WARNING: This will create a new persistence partition on %s\n' "$DEV"
-printf 'It will format all remaining unallocated space as ext4.\n'
-printf 'Device info:\n'
-lsblk -d -p -o NAME,SIZE,MODEL -- "$DEV"
-printf '===========================================================\n'
-
-# Read the confirmation from the controlling terminal, not stdin, so that
-# `echo yes | persist --dev /dev/sda` cannot bypass the human check — the same
-# rule flash.sh applies for the same reason.
-# Opened, not tested with -r: the node is readable by everyone, and only opening it
-# fails without a terminal.
-if ! { : < /dev/tty; } 2> /dev/null; then
-  die "No controlling terminal available (/dev/tty does not open); refusing to repartition without explicit human confirmation."
-fi
-read -r -p "Are you sure you want to proceed? (Type 'yes' to continue): " confirmation < /dev/tty || confirmation=""
-
-if [[ "${confirmation:-}" != "yes" ]]; then
-  printf '\nOperation aborted by user.\n'
-  exit 0
-fi
-
-# Re-inspect under the post-confirmation state: mounts and stacked layers may
-# have appeared while the prompt was open, and DEV_NODES is refreshed for the
-# unmount loop below.
-[[ $(device_identity) == "$IDENTITY_AT_CONFIRM" ]] ||
-  die "'$DEV' is not the disk it was when it was shown: a replug can rename disks. Run it again."
-inspect_device_topology
-
-# --- STEP 1: CREATE PARTITION ---
-printf '\n--- Step 1: Modifying Partition Table ---\n'
-
-# The unmount loop runs below the confirmation AND below the re-inspection
-# above, which is what actually closes the remount race: the guards have just
-# re-run against the current state, and DEV_NODES was refreshed by that call, so
-# a partition mounted while the prompt was open is both re-checked against the
-# removable-path allow-list and present in the list to be unmounted.
-printf 'Quiescing device and dismantling active mounts on %s...\n' "$DEV"
-for ((i = ${#DEV_NODES[@]} - 1; i >= 0; i--)); do
-  read -r part _ <<< "${DEV_NODES[i]}"
-  [[ -n "$part" ]] || continue
-
-  if swapon --show=NAME --noheadings --raw 2> /dev/null | grep -Fxq -- "$part"; then
-    printf ' -> Disabling swap on %s...\n' "$part"
-    swapoff -- "$part" || die "Failed to disable swap on $part. Aborting."
-  fi
-
-  mapfile -t part_mounts < <(findmnt -rn -S "$part" -o TARGET 2> /dev/null | sort -r || true)
-  for mnt in "${part_mounts[@]}"; do
-    [[ -n "$mnt" ]] || continue
-    mnt="$(printf '%b_' "$mnt")"
-    mnt="${mnt%_}"
-
-    printf ' -> Unmounting %s (mounted at %s)...\n' "$part" "$mnt"
-    umount -- "$mnt" || die "Failed to unmount $mnt. Aborting."
+# await_free: the kernel re-reads the table of a disk of which nothing is in use, and knows uses that
+# findmnt does not show. More than once, as a program can still look at what was just unmounted.
+await_free() {
+  local tries said
+  for tries in 1 2 3 4 0; do
+    said=$(blockdev --rereadpt "$DEV" 2>&1) && return
+    [[ $said == *busy* ]] || return 0 # a loop device without partitions cannot be asked
+    sleep "$tries"
   done
-done
+  fail "$DEV is in use by something that $PROG does not see: a container, a virtual machine, a btrfs of several disks"
+}
 
-# A btrfs of several disks is mounted under the name of one: findmnt does not name
-# the others. The kernel knows: it re-reads no table of a disk with a partition in
-# use. Tried again, as udev opens what was just unmounted. A loop device without
-# partition scanning cannot be asked, and says so in other words.
-udevadm settle
-for ((tries = 1; ; tries++)); do
-  in_use=$(LC_ALL=C blockdev --rereadpt "$DEV" 2>&1) && break
-  [[ "$in_use" == *busy* ]] || break
-  ((tries < 5)) ||
-    die "The kernel reports '$DEV' as busy: something that this script cannot see uses it (a btrfs of several disks, a container, a VM). Release it and retry."
-  sleep 1
-done
+# contents: what the system wants to find in the partition.
+contents() {
+  local dir=$WORK/root
+  mkdir -m 755 -- "$dir"
+  case $OPTION in
+    persistence) echo '/ union' > "$dir/persistence.conf" ;;
+    rd.live.overlay=*) mkdir -- "$dir/overlay" "$dir/ovlwork" ;;
+    systemd.mount-extra=*) install -d -m 700 -o 1000 -g 100 -- "$dir/nixos" ;; # its user, and group users
+  esac
+}
 
-# Record existing partitions safely, once the kernel has them all: one that it had
-# yet to read would look new below, and be formatted.
-partprobe -- "$DEV" 2> /dev/null || true
-udevadm settle
-OLD_PARTS=$(lsblk -pln -o NAME -- "$DEV")
+# format: the file system comes before the partition that shows it, so that a failure leaves nothing.
+format() {
+  contents
+  # orphan_file: the e2fsck of Debian 11 refuses it. By the descriptor that locks the disk: if it was
+  # pulled out, mkfs would make a file of the name in /dev.
+  mkfs.ext4 -F -m 0 -O ^orphan_file -L "$LABEL" -d "$WORK/root" \
+    -E "offset=$((START * 512)),nodiscard,lazy_itable_init=0,no_copy_xattrs,root_perms=0755" \
+    /proc/self/fd/3 "$((SIZE / 2))k" || fail "cannot format the free space of $DEV: its partitions are as they were"
+}
 
-# Use '--wipe never' to prevent sfdisk from destroying the hybrid iso9660 signature
-# Use '--lock' to prevent udevd from causing a race condition during the kernel reload
-# sfdisk will append using the default Linux type (,,) compatible with both MBR and GPT
-printf ',,\n' | sfdisk --force --append --wipe never --lock "$DEV"
+# add_partition: not interrupted. In a GPT's protective MBR, sfdisk empties the entries after the first.
+# Ubuntu has an active one there, for a BIOS that wants it, and its casper restores it just so.
+add_partition() {
+  local said rc=0
+  trap '' HUP INT TERM
+  dd if="$DEV" of="$WORK/entries" bs=1 skip=462 count=48 status=none
+  # --lock: the lock is ours, and it would wait for it.
+  said=$(echo "start=$START, size=$SIZE, type=linux" |
+    sfdisk -q --lock=no --append --wipe never --wipe-partitions never "$DEV" 2>&1) || rc=$?
+  [[ $TABLE != gpt ]] || dd if="$WORK/entries" of="$DEV" bs=1 seek=462 conv=notrunc,nocreat,fsync status=none || rc=$?
+  READY=$(new_node) || rc=$?
+  ((rc == 0)) && [[ -n $READY ]] ||
+    fail "adding the partition to $DEV failed: see 'sfdisk --list $DEV' for what is there${said:+$'\n'$said}"
+  on_signals
+}
 
-printf 'Notifying kernel of partition table changes...\n'
-partprobe -- "$DEV" 2> /dev/null || printf 'WARNING: Kernel failed to re-read partition table. Device may be busy.\n' >&2
-udevadm settle
+new_node() {
+  local parts node start size
+  parts=$(table) || return 1
+  while read -r node start size; do
+    [[ "$start $size" != "$START $SIZE" ]] || echo "$node"
+  done <<< "$parts"
+}
 
-# Identify the newly created partition using strict set subtraction
-CURRENT_PARTS=$(lsblk -pln -o NAME -- "$DEV")
-NEW_PART=$(grep -vxFf <(printf '%s\n' "$OLD_PARTS") <<< "$CURRENT_PARTS" || true)
+advise() {
+  cat << EOF
+$READY keeps $KEPT, if this is added to the kernel's command line at every start:
 
-if [[ -z "$NEW_PART" ]]; then
-  die "Failed to detect a new partition. Is the drive already full?"
-fi
-[[ $NEW_PART != *$'\n'* ]] ||
-  die "More than one partition appeared on $DEV; not guessing which is the new one: ${NEW_PART//$'\n'/ }"
+  $OPTION
 
-printf '✅ New partition detected: %s\n' "$NEW_PART"
+In the menu of the stick, choose the entry that starts the system, and add it at the end of a line:
 
-# --- STEP 2: FORMAT PARTITION ---
-printf '\n--- Step 2: Formatting Partition ---\n'
+  GNU GRUB                  press e, go to the line that starts with 'linux', then start with Ctrl-X
+  systemd-boot (Arch, UEFI) press e, then start with Enter
+  ISOLINUX (on a BIOS)      press Tab, then start with Enter
 
-# Wipe the NEW partition manually here, making sfdisk's device-level wipe completely redundant
-wipefs -a -- "$NEW_PART"
+The keys are likely to be those of a US keyboard.
+EOF
+  [[ $LABEL != live-overlay ]] ||
+    echo "Not on the entry that tests the medium first: that test fails now, and stops the start."
+  echo "Eject $DEV before you pull it out."
+}
 
-# ext4 tuned for removable flash: no reserved blocks (-m 0), plus -E options that
-# skip discard and do eager (non-lazy) inode-table init, so the kernel isn't
-# writing to the stick in the background after it's mounted.
-#
-# The journal is kept ON PURPOSE (matching Debian's documented persistence setup,
-# which uses a plain journaled ext4). This partition holds the user's persistent
-# data, and live USBs are routinely pulled without a clean unmount -- exactly the
-# failure an ext4 journal recovers from; an unjournaled fs can corrupt and lose
-# everything on a single yank. If flash longevity genuinely outweighs that risk
-# for your workload, append "-O ^has_journal" here (or strip it later with
-# `tune2fs -O ^has_journal`).
-mkfs.ext4 -F -m 0 -E nodiscard,lazy_itable_init=0 -L persistence "$NEW_PART"
+main() {
+  local id
+  parse_args "$@"
+  ((EUID == 0)) || fail "only root can do this: sudo $PROG ..."
+  [[ -b $DEV ]] || fail "'$DEV' is not a disk"
+  DEV=$(realpath -- "$DEV")
+  [[ $(lsblk -ndo TYPE -- "$DEV") == @(disk|loop) ]] || fail "$DEV is not a whole disk"
 
-printf 'Synchronizing kernel states...\n'
-udevadm settle
+  umask 022
+  trap cleanup EXIT
+  on_signals
+  WORK=$(mktemp -d --tmpdir persist.XXXXXX)
 
-# Prevent Desktop Environments (udisks2) from corrupting the drive via automounting
-mapfile -t automounts < <(findmnt -rn -S "$NEW_PART" -o TARGET 2> /dev/null | sort -r || true)
-for mnt in "${automounts[@]}"; do
-  [[ -n "$mnt" ]] || continue
+  id=$(identity)
+  inspect
+  [[ -z $READY ]] || {
+    echo "There is a partition with the label for this already, so none was made. If neither $PROG nor the system"
+    echo "made it, it can lack what the system needs. To start over, which loses all that is in it, write the image"
+    echo "again, then run $PROG again."
+    echo
+    advise
+    exit 0
+  }
+  confirm
 
-  mnt="$(printf '%b_' "$mnt")"
-  mnt="${mnt%_}"
+  # udev and udisks leave a disk alone while it is locked: systemd.io/BLOCK_DEVICE_LOCKING.
+  udevadm settle --timeout=30 || true
+  exec 3< "$DEV"
+  flock -w 10 3 || fail "$DEV is locked by another program"
+  # It waited for the answer: it can be another disk now, or be in use.
+  [[ $(identity) == "$id" ]] || fail "$DEV is not the disk that was shown: it was plugged in again"
+  inspect
+  [[ -z $READY ]] || fail "$DEV has got its partition from another program"
+  unmount_all
+  await_free
+  format
+  add_partition
+  exec 3<&-
+  # udev skipped the disk while it was locked. No --settle: that waits for ever where no udev runs.
+  udevadm trigger --action=change -- "$DEV" || true
+  udevadm settle --timeout=30 || true
+  echo
+  advise
+}
 
-  printf ' -> Disconnecting automounted partition: %s\n' "$mnt"
-  umount -- "$mnt" || true
-done
-
-# --- STEP 3: CONFIGURE PERSISTENCE ---
-printf '\n--- Step 3: Configuring Persistence Data ---\n'
-TMP_MOUNT=$(mktemp -d)
-
-# Exclusive mount ensures no background processes are writing to the drive
-mount -- "$NEW_PART" "$TMP_MOUNT"
-
-printf '/ union\n' > "$TMP_MOUNT/persistence.conf"
-
-chown root:root "$TMP_MOUNT/persistence.conf"
-chmod 644 "$TMP_MOUNT/persistence.conf"
-
-sync
-
-umount -- "$TMP_MOUNT"
-rmdir -- "$TMP_MOUNT"
-TMP_MOUNT=""
-
-printf '\n✅ SUCCESS: Persistence partition created and configured on %s.\n' "$NEW_PART"
-exit 0
+main "$@"

@@ -138,12 +138,12 @@ lib.mapAttrs tool {
   };
 
   persist = {
-    description = "Add a persistence partition to a USB drive flashed with a Debian live image";
+    description = "Make a live USB stick keep its changes: Debian, Ubuntu, Arch, Fedora, NixOS, others";
     runtimeInputs = with pkgs; [
       coreutils
-      util-linux # sfdisk lsblk wipefs mount umount swapon swapoff findmnt mountpoint
+      util-linux # sfdisk lsblk blkid blockdev isosize findmnt swapon umount flock
       e2fsprogs # mkfs.ext4
-      parted # partprobe
+      libisoburn # xorriso, to read the ISO without mounting it
       systemd # udevadm
       gnugrep
     ];
