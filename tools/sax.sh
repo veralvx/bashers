@@ -43,8 +43,8 @@ Options:
 It reads .pptx, .pptm, .ppsx, .ppsm, .ppt, .pps and .odp, and videos in them for their sound. The
 tracks of TALK.pptx go to TALK_audios/0001.mp3 and on, or with -c to TALK.mp3; nothing is
 overwritten: a name that is taken gets a _1. The tracks of a .ppt or .pps are in the order of its
-list of sounds, which need not be the slides'. Audio that is only linked is not extracted; that there
-is some is said.
+list of sounds, which need not be the slides'. Audio that a slide only links to is not
+extracted, which is said.
 
 Exit status: 0 if each presentation was read, even if some of its audio was lost, which is said;
 1 if one failed, there was none, or part of the directory could not be read; 2 for a mistake in the
@@ -202,7 +202,7 @@ relationships() {
 references() { query "$1" -T -t -m "$2/@*[contains(namespace-uri(), '/relationships')]" -v . -n; }
 
 # read_ooxml: takes the media of a .pptx, slide by slide (ECMA-376: the order of the slides is
-# sldIdLst's, and a part's name says nothing of it). Fails if it has no list of slides.
+# sldIdLst's, and a part's name says nothing of it). Fails if its main part is not there or no XML.
 read_ooxml() {
   local line id type mode target main=""
   local -A slides=()
@@ -237,19 +237,22 @@ read_slide() {
   relationships "$1" || return 1
   for line in "${LINES[@]}"; do
     IFS='|' read -r id type mode target <<< "$line"
+    [[ -z $id ]] || targets[$id]="" # known; of an image, nothing is to be taken
     case ${type##*/} in
       audio | video | media) ;;
       *) continue ;;
     esac
     if [[ $mode != External ]]; then
-      [[ -z $id ]] || targets[$id]=$target
+      if [[ -n $id ]]; then targets[$id]=$target; else doubt "one of its slides has a sound or film with no Id"; fi
     elif [[ $target != NULL ]]; then
       warn_once "it only links to $target: not extracted"
     fi
   done
   references "$1" "//*" || return 1
   for id in "${LINES[@]}"; do
-    target=${targets[${id:-none}]-}
+    [[ -n $id ]] || continue # PowerPoint writes empty ones
+    [[ ${targets[$id]+set} ]] || doubt "one of its slides refers to '$id', which it does not define"
+    target=${targets[$id]-}
     [[ -z $target ]] || take "$1" "$target" || doubt "it refers to '$target', which is not in it"
   done
 }
@@ -264,7 +267,8 @@ read_odf() {
     -m './/draw:plugin | .//presentation:sound | .//anim:audio' -v @xlink:href -n || return 1
   for href in "${LINES[@]}"; do
     href=${href#vnd.sun.star.Package:} # LibreOffice's
-    if [[ -z $href ]] || take "" "$href"; then
+    [[ -n $href ]] || continue
+    if [[ $href != @(/|../)* ]] && take "" "$href"; then
       continue
     elif [[ $href =~ ^([a-zA-Z][a-zA-Z0-9+.-]*:|/|\.\./) ]]; then
       warn_once "it only links to $href: not extracted"
@@ -319,21 +323,24 @@ integers() {
 }
 
 # records START END: reads into RECORDS "TYPE BODY LENGTH" of each record there (2.3.1). Fails if they
-# do not fit, or are 5000: each costs a process, and a damaged file can seem to have millions.
+# do not fit, with the last one cut, or are 5000: each costs a process, and a damaged file can seem to
+# have millions.
 records() {
-  local at=$1
+  local at=$1 length
   RECORDS=()
   while ((at + 8 <= $2)); do
-    ((${#RECORDS[@]} < 5000)) && integers "$WORK/document" "$at" 2 && ((at + 8 + WORDS[1] <= $2)) || return 1
-    RECORDS+=("$((WORDS[0] >> 16)) $((at + 8)) ${WORDS[1]}")
-    ((at += 8 + WORDS[1]))
+    ((${#RECORDS[@]} < 5000)) && integers "$WORK/document" "$at" 2 || return 1
+    ((at += 8, length = WORDS[1] > $2 - at ? $2 - at : WORDS[1]))
+    RECORDS+=("$((WORDS[0] >> 16)) $at $length")
+    ((length == WORDS[1])) || return 1
+    ((at += length))
   done
 }
 
 # find_document: sets AT to the offset of the document in its stream, by the steps of 2.1.2: a file
 # that was saved in part holds older ones too, and the newest is not always the last.
 find_document() {
-  local edit older document="" id count i
+  local edit older document="" id count i edits=0
   integers "$WORK/user" 0 5 || return 1
   edit=${WORDS[4]}
   while ((edit > 0)); do
@@ -351,7 +358,7 @@ find_document() {
         return
       fi
     done
-    ((older < edit)) || return 1 # a damaged file can have a circle of them
+    ((older < edit && ++edits < 1000)) || return 1 # a damaged file can have a circle of them
     edit=$older
   done
   return 1
@@ -359,7 +366,7 @@ find_document() {
 
 # read_ppt: takes the sounds of a .ppt, which are whole WAV or AIFF files (2.4.16.3)
 read_ppt() {
-  local storage record atom type body length found children sounds=() links=0
+  local storage record atom type body length end size found children sounds=() links=0
   # A file for PowerPoint 95 too has the document of that one at its root.
   for storage in PP97_DUALSTORAGE/ ""; do
     gsf cat "$WORK/deck" "${storage}Current User" > "$WORK/user" 2> "$WORK/log" &&
@@ -372,12 +379,17 @@ read_ppt() {
     err "it is protected by a password"
     return 1
   fi
-  if ! find_document || ! integers "$WORK/document" "$AT" 2 || ((WORDS[0] >> 16 != 1000)) || # RT_Document
-    ((AT + 8 + WORDS[1] > $(stat -c %s "$WORK/document"))) ||
-    ! records "$((AT + 8))" "$((AT + 8 + WORDS[1]))"; then
+  if ! find_document || ! integers "$WORK/document" "$AT" 2 || ((WORDS[0] >> 16 != 1000)); then # RT_Document
     err "it is damaged, or older than PowerPoint 97"
     return 1
   fi
+  size=$(stat -c %s "$WORK/document")
+  ((end = AT + 8 + WORDS[1]))
+  if ((end > size)); then
+    end=$size
+    doubt "it is cut short"
+  fi
+  records "$((AT + 8))" "$end" || doubt "it is damaged"
   children=("${RECORDS[@]}")
   for record in "${children[@]}"; do
     read -r type body length <<< "$record"
@@ -464,8 +476,9 @@ make_tracks() {
 # extract FILE: writes the audio of a presentation. Fails if there is some, or can be, and none could
 # be had.
 extract() {
-  local name=${1##*/} stem suffix="" target=${OUTPUT_DIR:-${1%/*}}/ made reader=read_zip
-  ln -s -- "$(realpath -- "$1")" "$WORK/deck" || return 1 # a plain name, for 7-Zip and gsf
+  local path=$1 name=${1##*/} stem suffix="" target=${OUTPUT_DIR:-${1%/*}}/ made reader=read_zip
+  [[ $1 == /* ]] || path=$PWD/$1
+  ln -s -- "$path" "$WORK/deck" || return 1 # a plain name, for 7-Zip and gsf
   # By what it is, not what it is called. Else a zip, with whatever ahead of it.
   if integers "$WORK/deck" 0 2 && ((WORDS[0] == 0xE011CFD0 && WORDS[1] == 0xE11AB1A1)); then
     reader=read_ppt
@@ -567,6 +580,7 @@ main() {
     trap "trap - $signal; kill -s $signal \$\$" "$signal"
   done
   WORKSPACE=$(mktemp -d) || fail "could not create a temporary directory"
+  [[ $WORKSPACE == /* ]] || WORKSPACE=$PWD/$WORKSPACE # a relative TMPDIR
 
   local presentation seen=0 failed=0 partial=0
   if ! find_presentations; then

@@ -133,6 +133,14 @@ pptx batch/4.pptx zebra.wav
 check "one that fails" exits 1 sax -i batch -o batch-out
 check "costs only itself" test -d batch-out/4_audios
 check "and is counted, as one whose only media is not there" says "1 failure"
+for what in Id= r:link=; do
+  pptx noid.pptx zebra.wav apple.m4a
+  sed -i "s/ $what'[^']*'//" deck/ppt/slides/_rels/slide1.xml.rels
+  [ "$what" = Id= ] || rm deck/ppt/slides/_rels/slide1.xml.rels
+  pack "$PWD/noid.pptx"
+  check "a slide's media with no $what" exits 0 sax -i noid.pptx -o noid
+  check "is counted, $what" says "some audio may be missing"
+done
 pptx root.pptx zebra.wav apple.m4a
 mv deck/ppt/presentation.xml deck && mv deck/ppt/_rels/* deck/_rels
 sed -i 's|slides/|ppt/slides/|' deck/_rels/presentation.xml.rels
@@ -150,17 +158,17 @@ cat > deck/content.xml << END
 <office:document-content xmlns:office='$urn:office:1.0' xmlns:draw='$urn:drawing:1.0' xmlns:style='$urn:style:1.0'
   xmlns:presentation='$urn:presentation:1.0' xmlns:xlink='http://www.w3.org/1999/xlink'>
 <style:style style:name='two'><style:drawing-page-properties><presentation:sound xlink:href='Media/apple.m4a'/></style:drawing-page-properties></style:style>
-<office:body>$(page one vnd.sun.star.Package:Media/mango.mp3)$(page two 'Media/ze bra.wav')$(page one ./Media/ze%20bra.wav)$(page one ../film.mp4)
+<office:body>$(page one vnd.sun.star.Package:Media/mango.mp3)$(page two 'Media/ze bra.wav')$(page one ./Media/ze%20bra.wav)$(page one ../media/CASE.wav)
 $(page one Media/Case.wav)$(page one Media/case.wav)$(page one 'Media/1: c.wav')$(page one Media/50%.wav)
 <draw:page><office:event-listeners><presentation:sound xlink:href='Media/click.wav'/></office:event-listeners>
-<anim:par xmlns:anim='$urn:animation:1.0'><anim:audio xlink:href='Media/anim.mp3'/></anim:par></draw:page></office:body>
+<anim:par xmlns:anim='$urn:animation:1.0'><anim:audio xlink:href='Media/zz.mp3'/></anim:par></draw:page></office:body>
 </office:document-content>
 END
-cp apple.m4a deck/Media/click.wav && cp mango.mp3 deck/Media/anim.mp3
+cp apple.m4a deck/Media/click.wav && cp mango.mp3 deck/Media/zz.mp3
 pack "$PWD/pages.odp"
 check "an .odp" exits 0 sax -i pages.odp -o odp
 check "is taken page by page" test "$(lengths odp/pages_audios)" = "3 2 1 1 2 1 2 2 3 1"
-check "and its link is named" says "links to ../film.mp4"
+check "and its link is named" says "links to ../media/CASE.wav"
 check "alone" test "$(grep -c 'warning' .log)" = 1
 mkdir deck/META-INF && echo '<manifest:encryption-data/>' > deck/META-INF/manifest.xml
 pack "$PWD/locked.odp"
@@ -242,6 +250,17 @@ check "is said to have none" says "one of its sounds has no data"
 # The list of sounds says that it is longer than the document.
 one_ppt overrun.ppt record 15 1000 cat <(number $((95 | 2020 << 16)) && number 5000 && record 15 2022 true)
 check "a list of sounds longer than its document" exits 1 sax -i overrun.ppt -o ppt
+# shellcheck disable=SC2329  # one_ppt calls it
+cut_short() {
+  tone 1 -y first.wav
+  number $((15 | 1000 << 16)) && number 900000 && number $((95 | 2020 << 16)) && number 800000
+  record 15 2022 record 0 2023 cat first.wav
+  number $((15 | 2022 << 16)) && number 700000 && number $((2023 << 16)) && number 600000 && head -c 40000 first.wav
+}
+one_ppt cut.ppt cut_short
+check "a .ppt cut in its second sound" exits 0 sax -i cut.ppt -o cut
+check "is said to be" says "it is cut short"
+check "and gives the first" test "$(seconds cut/cut_audios/0001.mp3)" = 1
 one_ppt zeros.ppt record 15 1000 head -c 1000000 /dev/zero
 check "125000 empty records are not all read" exits 1 timeout 60 sax -i zeros.ppt -o ppt
 ppt loop.ppt 0xE391C05F loop
@@ -343,7 +362,8 @@ check "gives its audio" test "$(lengths linkout/link_audios)" = "1 2 3"
 for dir in a:b -x; do check "an output directory named $dir" exits 0 sax -i link.pptx "--output-dir=$dir" && check "has the tracks" test -s "./$dir/link_audios/0003.mp3"; done
 mkdir "it's *"
 check "a quote and a * in TMPDIR, joined" exits 0 env TMPDIR="$WORK/it's *" sax -c -i link.pptx -o quote
-check "and a relative one" exits 0 env TMPDIR=tmp sax -c -i link.pptx -o quote
+mkdir -p ./-tmp
+check "and a relative one" exits 0 env TMPDIR=-tmp sax -c -i link.pptx -o quote
 mkdir same && for d in c b a; do mkdir same/$d && cp decks/silent.pptx same/$d/talk.pptx; done
 exits 0 sax -i same
 check "presentations are taken in order" test "$(grep -o 'same/./' .log | xargs)" = "same/a/ same/b/ same/c/"
