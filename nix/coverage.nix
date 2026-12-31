@@ -10,9 +10,10 @@ let
     name:
     {
       path,
+      env ? { },
       raw ? null,
     }:
-    pkgs.runCommand "coverage-${name}" { nativeBuildInputs = path ++ [ pkgs.kcov ]; } ''
+    pkgs.runCommand "coverage-${name}" (env // { nativeBuildInputs = path ++ [ pkgs.kcov ]; }) ''
       cp -r ${../tests} tests
       cp -r ${../tools} tools
       chmod -R u+w tests tools

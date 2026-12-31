@@ -16,8 +16,12 @@ let
 
   suite =
     name:
-    { path, ... }:
-    pkgs.runCommand "test-${name}" { nativeBuildInputs = path; } ''
+    {
+      path,
+      env ? { },
+      ...
+    }:
+    pkgs.runCommand "test-${name}" (env // { nativeBuildInputs = path; }) ''
       cp -r ${source} "$TMPDIR/repository"
       chmod -R u+w "$TMPDIR/repository"
       cd "$TMPDIR/repository"

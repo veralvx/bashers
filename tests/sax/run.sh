@@ -264,6 +264,12 @@ check "and its list too" says "its list of sounds is damaged"
 check "and gives the first" test "$(seconds cut/cut_audios/0001.mp3)" = 1
 one_ppt zeros.ppt record 15 1000 head -c 1000000 /dev/zero
 check "125000 empty records are not all read" exits 1 timeout 60 sax -i zeros.ppt -o ppt
+if [[ -n ${POWERPOINT_FILE-} ]]; then # nix/suites.nix has it
+  check "a .ppt that PowerPoint made" exits 0 sax -i "$POWERPOINT_FILE" -a wav -o powerpoint
+  check "gives its sound whole" test "$(ff -i powerpoint/*/0001.wav -f md5 -)" = MD5=d510576790e18727c3c53a3394011aaa
+else
+  echo "SKIP a .ppt that PowerPoint made: no POWERPOINT_FILE"
+fi
 ppt loop.ppt 0xE391C05F loop
 check "a circle of edits ends" exits 1 timeout 20 sax -i loop.ppt -o ppt
 ppt secret.ppt 0xF3D1C4DF ""

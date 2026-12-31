@@ -95,8 +95,8 @@ The tracks are in the order of the slides, which the names of the files do not t
 XML does. In a slide, the order is that of its XML. Media on more than one slide is taken once, at the
 first. Media that no slide refers to, as a layout's, comes last, by name.
 
-A `.ppt` is read by its specification, [MS-PPT]: its sounds are whole WAV or AIFF files in one list.
-LibreOffice, which would turn it into a `.pptx`, lost the sound of one that PowerPoint had made, and
+A `.ppt`, as PowerPoint 97 and later make it, is read by its specification, [MS-PPT]: its sounds are
+whole WAV or AIFF files in one list. LibreOffice, which would turn it into a `.pptx`, lost the sound of one that PowerPoint had made, and
 is more than half of what the tool would weigh. The list's order is kept, which need not be the
 slides'. A `.ppt` can only link to a film. One older than PowerPoint 97 is refused. `gsf` reads the
 file that holds the document: 7-Zip refuses many that are sound.

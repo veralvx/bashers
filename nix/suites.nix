@@ -40,7 +40,14 @@ in
   # and what the script itself needs, for the case that stubs rsync
   rsync-backup = with' tools.rsync-backup.runtimeInputs (installed [ "rsync-backup" ]);
   # and what the script itself needs, for the cases that stub a program
-  sax = with' (tools.sax.runtimeInputs ++ [ pkgs.zip ]) (installed [ "sax" ]);
+  sax = with' (tools.sax.runtimeInputs ++ [ pkgs.zip ]) (installed [ "sax" ]) // {
+    # made by PowerPoint, with a sound; of the test data of Apache POI, and not copied here, as whose
+    # the sound is, is not said
+    env.POWERPOINT_FILE = pkgs.fetchurl {
+      url = "https://svn.apache.org/repos/asf/poi/tags/REL_5_2_5/test-data/slideshow/sound.ppt";
+      sha256 = "d6425bec34368c63317de62b8af0038f4b5592dcb236d8705019a8f2b7c2c0b1";
+    };
+  };
   timer = with' [ pkgs.util-linux ] (installed [ "timer" ]); # setsid, for the script itself
   typreview = with' [ pkgs.procps ] (raw "typreview"); # pgrep pkill
 }

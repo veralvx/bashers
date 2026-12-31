@@ -42,9 +42,9 @@ Options:
 
 It reads .pptx, .pptm, .ppsx, .ppsm, .ppt, .pps and .odp, and videos in them for their sound. The
 tracks of TALK.pptx go to TALK_audios/0001.mp3 and on, or with -c to TALK.mp3; nothing is
-overwritten: a name that is taken gets a _1. The tracks of a .ppt or .pps are in the order of its
-list of sounds, which need not be the slides'. Audio that a slide only links to is not
-extracted, which is said.
+overwritten: a name that is taken gets a _1. A .ppt or .pps is read as PowerPoint 97 and later make
+it; its tracks are in the order of its list of sounds, which need not be the slides'. Audio that a
+slide only links to is not extracted, which is said.
 
 Exit status: 0 if each presentation was read, even if some of its audio was lost, which is said;
 1 if one failed, there was none, or part of the directory could not be read; 2 for a mistake in the
