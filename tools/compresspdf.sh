@@ -133,7 +133,7 @@ publish() {
   local mode
   PARTIAL=$(mktemp -- "$(dirname -- "$OUTPUT")/.compresspdf.XXXXXX") || fail "could not write '$OUTPUT'"
   cat -- "$1" > "$PARTIAL" || fail "could not write '$OUTPUT'"
-  # The mode of the file it replaces; or a new file's, with no permission that the input lacks.
+  # The mode of the file it replaces; or a new file's, where others can do no more than with the input.
   if [[ -e $OUTPUT ]]; then
     mode=$(stat -c %a -- "$OUTPUT")
   else

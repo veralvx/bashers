@@ -22,8 +22,8 @@ run.
 
 It tries what loses the least first, and stops at what fits the cap:
 
-1. the file as it is, then packed anew by qpdf: nothing is lost, form fields and layers included, but signatures no
-   longer hold, nor does PDF/A-1, which has no object streams;
+1. the file as it is, then packed anew by qpdf: nothing is lost, form fields and layers included,
+   but signatures no longer hold, nor does PDF/A-1, which has no object streams;
 2. written anew by Ghostscript: images above 225 DPI go to 150, 1-bit ones above 450 to 300, form fields
    become part of the page, and accessibility tags, scripts and encryption are lost;
 3. the same, with images at the highest resolution that fits, from 40 to 225 DPI, 1-bit ones at twice
@@ -62,7 +62,7 @@ format allows. It complains of a sound file that is encrypted, so it is given on
 The output is written beside its place and renamed: the workspace is usually on another file system,
 from which a move is a copy, and a full disk would leave neither the old file nor the new. So its
 directory must be writable, and a hard link to the old file keeps the old one. A new file has no
-permission that the input lacks.
+permission that the input lacks, but for its owner, who can read and write it.
 
 ## flash and persist
 
