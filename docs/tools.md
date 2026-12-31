@@ -91,18 +91,37 @@ NixOS's among them, use other mechanisms.
 
 ## sax
 
-LibreOffice only turns the old binary formats into ones that are zip archives; the audio is then
-unpacked from those. A presentation that fails is counted, and the batch goes on. That is why it
-runs without `errexit`.
+The tracks are in the order of the slides, which the names of the files do not tell: a presentation's
+XML does. In a slide, the order is that of its XML. Media on more than one slide is taken once, at the
+first. Media that no slide refers to, as a layout's, comes last, by name.
+
+A `.ppt`, as PowerPoint 97 and later make it, is read by its specification, [MS-PPT]: its sounds are
+whole WAV or AIFF files in one list. LibreOffice, which would turn it into a `.pptx`, lost the sound of one that PowerPoint had made, and
+is more than half of what the tool would weigh. The list's order is kept, which need not be the
+slides'. A `.ppt` can only link to a film. One older than PowerPoint 97 is refused. `gsf` reads the
+file that holds the document: 7-Zip refuses many that are sound.
+
+What a file is, is told by its content: a `.pptx` with a password is no zip.
 
 A damaged presentation, or a track that ffmpeg cannot read, costs only itself: the run says so, and
-exits 0 if the presentation gave any audio. A directory that cannot be read is a failure.
+exits 0 if the presentation gave any audio. That is why it runs without `errexit`. ffmpeg goes on past
+a damaged part, and exits 0 too, so a track of which it says anything is reported. It does not always
+notice: an MP3 cut short says nothing. Nor is all that it says damage: of 2.1 audio made into flac, it
+only says that the channels' layout is lost.
 
-The output is made under a name of its own, and gets the final one once it is whole, or the next free
-one: another run can have taken it meanwhile. An interrupted run removes it.
+Not looked for: sounds inside embedded documents (`.bin`), and one that an animation of a `.ppt` has of
+its own, outside the list. Of a video with several audio streams, one is taken, and the run says so.
+
+A track keeps its sample rate and channels, as far as the format has them; WAV is of 16 bits. Joined,
+all are made 44.1 kHz and stereo.
+
+The output is made under a hidden name beside its place, and gets the final one once it is whole, or
+the next free one: another run can have taken it meanwhile. An interrupted run removes it.
 
 `ffmpeg-full` is there for its decoders, as a presentation can hold any audio. Its encoders are
 `libmp3lame`, `flac` and `pcm_s16le`: every build of ffmpeg-full has them.
+
+[MS-PPT]: https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ppt/6be79dde-33c1-4c1b-8ccc-4b2301c08662
 
 ## timer
 
@@ -150,5 +169,5 @@ which gets its name once it is whole.
   archive with a link that goes up (`../`), even to a file of the same archive, since CVE-2025-55188.
 - It extracts into a relative path: 7-Zip replaces a `*` in its `-o` with the archive's name.
 - 7-Zip, unzip and unrar take the archive's own name for a pattern, and read whichever file matches.
-  `-spd` turns that off in 7-Zip; `compressman` and `sax`, which use unzip, escape the name or link
-  to it; unrar has no such way, so a RAR with a `*` or `?` in its name is refused.
+  `-spd` turns that off in 7-Zip; `compressman`, which uses unzip, escapes the name; unrar has no such
+  way, so a RAR with a `*` or `?` in its name is refused.

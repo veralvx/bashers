@@ -8,7 +8,7 @@ Thank you for considering contributing to `bashers`!
 versions `flake.lock` pins: just, jq, ShellCheck, shfmt, ruff, ty, actionlint, zizmor, lychee,
 dprint, cocogitto (`cog`), git-cliff and nixfmt. Only `just release` needs one more, `gh`, signed in.
 The suites run in Nix's sandbox, which brings what
-the tools need: the first run downloads some gigabytes, LibreOffice and Dolphin among them.
+the tools need: the first run downloads some gigabytes, ffmpeg and Dolphin among them.
 
 ## Setup
 
