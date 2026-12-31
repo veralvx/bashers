@@ -125,19 +125,34 @@ the next free one: another run can have taken it meanwhile. An interrupted run r
 
 ## timer
 
-A background timer is the script itself, started again under `setsid`, with a file of `KEY=VALUE`
-lines under `$XDG_RUNTIME_DIR/timer` that is parsed and never sourced. It sleeps as `sleep N & wait`,
-so `--kill` ends it at once: Bash runs a trap only after a command in the foreground returns. The
-countdown is computed from the end time at each tick, so a suspended laptop does not put it out.
+The time is `/proc/uptime`'s, the boot's: it goes on while the computer is suspended, and does not
+jump when the clock is set, as after a boot by the network. The time of day that a timer ends is
+only shown. `date` finds no midnight on some days (Cairo's, in April), so the days until then are
+counted by the offset from UTC.
 
-The file holds when the process started beside its id. An id alone is used again: after a crash or a
-reboot, `--kill` would end whichever program had it.
+A background timer is the script itself, started again with the same options in a session of its own.
+It says one line once it runs, which the command prints; with none, it did not start. It lets go of the
+caller's files, as a lock would be held for as long, and of its directory.
+
+A timer has a file in `$XDG_RUNTIME_DIR/timer`, named by its id, and holds a lock (`flock`) on it.
+The lock ends with the process, so a file without one is a dead timer's, and its id is free. The
+process's id could be another program's by then, or be another's in a container that shares the
+directory, so `--kill` signals it only if it started when the file says. Only who holds the lock
+deletes the file: the runtime directory goes with a logout and the timer does not, so another can
+have its id. That timer is not listed any more. A file that is not in the format is left alone.
+
+It waits by a `read` with a timeout, of a pipe that nobody writes to: a signal ends that at once, and
+Bash runs a trap only after a program in the foreground returns. `systemd-run --on-active` would need a
+user manager, and its timers stand still while suspended; `at` counts in minutes and needs a daemon.
 
 Without `$XDG_RUNTIME_DIR` the files are under `/tmp/timer-UID`, which is refused if it is a link or
-another user's: anyone can make that name first, and `--list` deletes a file that it cannot read as a
-timer.
+another user's: anyone can make that name first.
 
-The notification never expires on its own. `notify-send --wait` is not used: it blocks its sender.
+`notify-send` and `pw-play` are stopped after 5 seconds, as they wait for a server that does not
+answer, or has no device; without a server there is no notification, and nothing is said. GNOME
+takes the notification off the screen after a few seconds, whatever it asks for: only a critical one
+stays, and that would show over a film too. `notify-send --wait` would block until the notification
+is dismissed. The bell of a background timer is silent without PipeWire: it has no terminal.
 
 ## typreview
 

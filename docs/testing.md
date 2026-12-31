@@ -24,15 +24,16 @@ The `starts` check starts every command with an empty environment, and `typrevie
 as its suite would not miss Zathura.
 
 Not covered: `sax` on a `.ppt` that is for PowerPoint 95 too, on a track past 4 GiB, and on a full
-disk; `timer`'s notification and sound; `typreview` in the real Zathura, whose links need the caller's `PATH`, without a `/dev/shm`,
-and beside another user's directories; `compresspdf` past 9999 pages, on a full workspace, with
-ImageMagick, on images of more pixels than a JPEG or img2pdf takes, and beside another user's
-directories; `cargo-hash` against the real crates.io; a disk replaced
-while a tool asks; a stick that lies about its size or its writes; file systems that cannot hold
-what ext4 does, such as FAT. Of `flash`: the lock of another process, a mount in another namespace,
-an image on a device above the target, an empty image, an `umount` that fails. Of `persist`: two
-partitions that appear at once, swap, device-mapper, a pipe that answers, and the unmounting of what
-a desktop mounted.
+disk; `timer`'s notification and sound, with a real server, a suspend, another user's directory in
+`/tmp`, 9999 timers, and the id that is given up while another timer claims it; `typreview` in the
+real Zathura, whose links need the caller's `PATH`, without a `/dev/shm`, and beside another user's
+directories; `compresspdf` past 9999 pages, on a full workspace, with ImageMagick, on images of more
+pixels than a JPEG or img2pdf takes, and beside another user's directories; `cargo-hash` against the
+real crates.io; a disk replaced while a tool asks; a stick that lies about its size or its writes;
+file systems that cannot hold what ext4 does, such as FAT. Of `flash`: the lock of another process,
+a mount in another namespace, an image on a device above the target, an empty image, an `umount`
+that fails. Of `persist`: two partitions that appear at once, swap, device-mapper, a pipe that
+answers, and the unmounting of what a desktop mounted.
 
 Adding a stub or a fixture:
 

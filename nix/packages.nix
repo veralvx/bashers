@@ -184,12 +184,11 @@ lib.mapAttrs tool {
   timer = {
     description = "Countdown timer, in the foreground or the background";
     runtimeInputs = with pkgs; [
-      coreutils # date sleep mkdir chmod rm cat mv id
-      util-linux # setsid -- detaches the background child from the launcher
-      libnotify # notify-send; without a notification daemon the script goes on silently
-      pipewire # pw-play -- the --beep bell, on the same terms
+      coreutils # cat chmod mkdir rm sort stat timeout
+      util-linux # flock setsid
+      libnotify # notify-send
+      pipewire # pw-play
     ];
-    # unset, the script falls back to the terminal bell, then to silence
     runtimeEnv.TIMER_BELL = "${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo/bell.oga";
     inheritPath = false;
   };
