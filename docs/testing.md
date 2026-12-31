@@ -24,7 +24,7 @@ The `starts` check starts every command with an empty environment, and `typrevie
 as its suite would not miss Zathura.
 
 Not covered: `sax` on a `.ppt` that is for PowerPoint 95 too, on a track past 4 GiB, and on a full
-disk; `timer`'s notification and sound; `typreview` in the real Zathura, whose links need the caller's `PATH`, without a `/dev/shm`,
+disk; `timer`'s notification and sound, with a real server, and a suspend; `typreview` in the real Zathura, whose links need the caller's `PATH`, without a `/dev/shm`,
 and beside another user's directories; `compresspdf` past 9999 pages, on a full workspace, with
 ImageMagick, on images of more pixels than a JPEG or img2pdf takes, and beside another user's
 directories; `cargo-hash` against the real crates.io; a disk replaced

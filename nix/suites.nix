@@ -48,6 +48,19 @@ in
       sha256 = "d6425bec34368c63317de62b8af0038f4b5592dcb236d8705019a8f2b7c2c0b1";
     };
   };
-  timer = with' [ pkgs.util-linux ] (installed [ "timer" ]); # setsid, for the script itself
+  # python3, procps (pgrep) and util-linux (script) are the suite's own; and what the script itself needs
+  timer =
+    with' (
+      tools.timer.runtimeInputs
+      ++ [
+        pkgs.python3
+        pkgs.procps
+      ]
+    ) (installed [ "timer" ])
+    // {
+      # sets the clock of one program
+      env.FAKETIME_LIBRARY = "${pkgs.libfaketime}/lib/libfaketime.so.1";
+      env.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
+    };
   typreview = with' [ pkgs.procps ] (raw "typreview"); # pgrep pkill
 }

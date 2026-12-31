@@ -1,578 +1,439 @@
 #!/usr/bin/env bash
 #
-# timer — countdown timer with optional background mode.
-#
-# Runs as a CLI program (not sourced; tests source it with TIMER_LIB_ONLY=1,
-# which stops before main). Foreground mode repaints a three-column H/M/S
-# countdown in place and shows the expected conclusion time (24h, with a +Nd
-# marker when the timer crosses midnight). Background mode detaches, and the
-# same command then lists and kills what is running.
-#
-#   timer 90m                     foreground countdown
-#   timer --time=1h20m10s         same, explicit flag (with or without =)
-#   timer -H 1 -M 20 -S 10        integer parts, exclusive with --time
-#   timer -b 25m                  background; prints the id and ends-at
-#   timer -l                      list active timers
-#   timer -k 3 / timer -K         kill one / kill all
-#   timer -n 10m                  no notifications
-#
-# Duration grammar: (Nh)(Nm)(Ns) — each unit optional, at most once, in that
-# order, case-insensitive per unit, no spaces, total > 0. `90m` is fine
-# (minutes are not capped at 59); `1m1h` and `1h 20m` are not.
-#
-# DESIGN NOTES, for the next reader:
-#   * State is one file per timer under $XDG_RUNTIME_DIR/timer (0700; /tmp
-#     fallback keys on the uid). A file holds END/DUR/PID/NOTIFY/MODE as
-#     KEY=VALUE lines, parsed with `read` — never sourced, so a corrupt file
-#     cannot execute anything.
-#   * Ids are small integers, allocated with noclobber (`set -C`) so two
-#     concurrent starts cannot share one.
-#   * The background child is this same script re-executed with the internal
-#     `--__wait ID` mode under setsid. It sleeps as `sleep N & wait $!`
-#     because bash delivers a trapped signal only after the foreground child
-#     exits — a bare `sleep N` would make --kill wait out the whole timer.
-#   * The countdown recomputes remaining = END - now every tick instead of
-#     counting down a variable, so a laptop suspend does not desynchronise
-#     the display from the conclusion time.
-#   * The FINISH notification goes through notify-send when it exists and is
-#     silently skipped when it does not (headless, TTY session); it is sent
-#     with -t 0 (never expires) so it waits to be dismissed. There is
-#     deliberately no start notification — the start is the command the user
-#     just typed. --disable-notifications turns the popup off; --beep adds
-#     a bell sound at finish, independent of it.
-#
-# Exit codes: 0 ok · 1 runtime failure · 2 usage error.
+# timer — a countdown, in the foreground or in the background. Why it works as it does: docs/tools.md.
 
 set -euo pipefail
-shopt -s inherit_errexit 2> /dev/null || true # bash < 4.4 lacks it; harmless if absent
 
 PROG=${0##*/}
 
-# $XDG_RUNTIME_DIR is per-user and 0700 already; the /tmp fallback creates
-# its own 0700 parent keyed on the uid (SC2174 was right: `mkdir -p -m` sets
-# the mode on the deepest directory only, so the parent is made explicitly).
-STATE_BASE=${XDG_RUNTIME_DIR:-/tmp/timer-$(id -u)}
-STATE_DIR=$STATE_BASE/timer
-
-# --- set by parse_args, read by main ---
-ACTION=run  # run | list | kill | kill-all | help
-TIME_STR="" # the duration as the user gave it (--time or positional)
-HOURS="" MINUTES="" SECONDS_ARG=""
+ACTION=run # list, kill or kill-all
+KILL_ID=""
+DURATION="" # as given
+HOURS="" MINUTES="" SECS=""
+TOTAL=0 # seconds
 BACKGROUND=0
 NOTIFY=1
 BEEP=0
-KILL_ID=""
-WAIT_ID="" # internal: --__wait
+BASE=/tmp/timer-$(id -u) # without $XDG_RUNTIME_DIR, which is not valid if it is relative
+[[ ${XDG_RUNTIME_DIR-} != /* ]] || BASE=$XDG_RUNTIME_DIR
+STATE_DIR=$BASE/timer
+STATE="" # this timer's file
+LOCK=""  # the descriptor that holds its lock
+FRAME=0  # whether one is on the terminal, to paint over
 
 usage() {
   cat << EOF
-$PROG — countdown timer
+$PROG — a countdown, in the foreground or in the background
 
-usage: $PROG [flags] [DURATION]
+Usage: $PROG [options] DURATION
+       $PROG [options] [-H HOURS] [-M MINUTES] [-S SECONDS]
+       $PROG --list | --kill ID | --kill-all
 
-  DURATION            (Nh)(Nm)(Ns) — each part optional, in that order,
-                      case-insensitive, total > 0. Examples: 90m, 1H,
-                      10s, 1h20m, 1H20M10S, 22m10s.
+DURATION is hours, minutes and seconds, in that order and each optional: 90m, 1h20m, 1H20M10S.
 
-  -t, --time DUR      the same duration, as a flag (=DUR also accepted)
-  -H, --hours N       integer parts instead of a duration string;
-  -M, --minutes N     combinable with each other, exclusive with
-  -S, --seconds N     --time and with a bare DURATION
-  -b, --background    detach; prints the timer id and conclusion time
-  -l, --list          list active timers
-  -k, --kill ID       cancel one timer (=ID also accepted)
-  -K, --kill-all      cancel every timer
-  -n, --disable-notifications
-                      no finish notification for this timer
-  -B, --beep          a bell sound when the timer finishes
-                      (independent of -n: "-n -B" is sound-only)
-  -h, --help          this text
+Options:
+  -t, --time DURATION          the same, as an option
+  -H, --hours N                whole numbers, in place of a DURATION
+  -M, --minutes N
+  -S, --seconds N
+  -b, --background             return at once; prints the timer's id, and when it ends
+  -B, --beep                   ring a bell at the end
+  -n, --disable-notifications  send no notification at the end; with -B, the bell alone
+  -l, --list                   list the timers, those in the foreground too
+  -k, --kill ID                cancel one
+  -K, --kill-all               cancel all
+  -h, --help                   show this help
 
-Foreground shows an in-place H/M/S countdown with the conclusion time
-below it; Ctrl-C cancels. Background timers are managed with
---list/--kill. The finish notification (when notify-send exists) never
-expires on its own — dismiss it by hand.
+  A value can follow its option after an '=' too.
+
+The time that the computer is suspended counts, and setting the clock changes nothing. A timer that
+ends while it is suspended rings up to 30 seconds after. The notification stays until it is
+dismissed. Ctrl-C cancels a timer in the foreground.
+
+Exit status: 0 if the timer ended, or was started in the background; 1 if it could not be, or there is
+none to cancel with that ID; 2 for a mistake in the options.
 EOF
 }
 
+err() { printf '%s: %s\n' "$PROG" "$*" >&2; }
 die() {
-  printf '%s: %s\n' "$PROG" "$1" >&2
-  printf "try '%s --help'\n" "$PROG" >&2
+  err "$*"
+  echo "Try '$PROG --help' for usage." >&2
   exit 2
-}
-
-# parse_duration STR -> echoes total seconds; returns 2 on bad grammar.
-parse_duration() {
-  local s=$1
-  # Anchored, ordered, one capture per unit. The digits are capped at 7 per
-  # unit only to keep arithmetic far from overflow; nobody times 10^7 hours.
-  if [[ ! $s =~ ^([0-9]{1,7}[hH])?([0-9]{1,7}[mM])?([0-9]{1,7}[sS])?$ ]] || [[ -z $s ]]; then
-    return 2
-  fi
-  local h=${BASH_REMATCH[1]%[hH]} m=${BASH_REMATCH[2]%[mM]} sec=${BASH_REMATCH[3]%[sS]}
-  # 10#: a leading zero is not octal.
-  local total=$(((10#${h:-0} * 3600) + (10#${m:-0} * 60) + 10#${sec:-0}))
-  ((total > 0)) || return 2
-  printf '%s\n' "$total"
-}
-
-# human_dur SECONDS -> "1h 20m 10s" (zero parts omitted; never empty)
-human_dur() {
-  local t=$1 out=""
-  ((t / 3600 > 0)) && out+="$((t / 3600))h "
-  ((t % 3600 / 60 > 0)) && out+="$((t % 3600 / 60))m "
-  ((t % 60 > 0 || t == 0)) && out+="$((t % 60))s "
-  printf '%s\n' "${out% }"
-}
-
-# hms SECONDS -> "H M S W": three zero-padded fields plus the column width
-# (hours grow past two digits rather than truncate; the other columns keep
-# pace so the header stays aligned).
-hms() {
-  local t=$1
-  local h=$((t / 3600)) m=$((t % 3600 / 60)) s=$((t % 60))
-  local w=2
-  ((${#h} > w)) && w=${#h}
-  printf '%0*d %0*d %0*d %d\n' "$w" "$h" "$w" "$m" "$w" "$s" "$w"
-}
-
-# ends_at NOW_EPOCH END_EPOCH -> "HH:MM:SS" plus " +Nd" when the conclusion
-# falls on a later calendar day (local time — the wall clock the user will
-# look at, which is also why this is day-difference, not /86400: a ten-minute
-# timer over midnight is +1d).
-ends_at() {
-  local now=$1 end=$2
-  local t d0 d1 days
-  t=$(date -d "@$end" +%H:%M:%S)
-  d0=$(date -d "$(date -d "@$now" +%F)" +%s)
-  d1=$(date -d "$(date -d "@$end" +%F)" +%s)
-  days=$(((d1 - d0) / 86400))
-  if ((days > 0)); then
-    printf '%s +%dd\n' "$t" "$days"
-  else
-    printf '%s\n' "$t"
-  fi
-}
-
-notify() { # notify TITLE BODY — silent no-op without notify-send or with -n
-  ((NOTIFY)) || return 0
-  command -v notify-send > /dev/null 2>&1 || return 0
-  # -t 0 is NOTIFY_EXPIRES_NEVER (freedesktop notification spec: an expiry
-  # of zero never expires), so the finish popup stays until dismissed by
-  # hand. --wait was considered for the same effect and rejected on its own
-  # source: notify-send with --wait BLOCKS THE SENDER until the popup is
-  # closed — the foreground timer would hang the terminal after finishing,
-  # and the background child would live as long as the popup does.
-  notify-send -a timer -t 0 "$1" "$2" || true
-}
-
-# beep — the --beep sound at finish: one ring, best channel that exists:
-# pw-play with the freedesktop bell (TIMER_BELL is injected by the package
-# wrapper as runtimeEnv; unset when running the raw script), else the
-# terminal bell when there is a terminal, else silence. Independent of
-# --disable-notifications on purpose: -n governs popups, -B governs sound,
-# and "-n -B" (sound only) is a useful combination, not a contradiction.
-beep() {
-  ((BEEP)) || return 0
-  if [[ -n ${TIMER_BELL:-} && -r ${TIMER_BELL:-} ]] && command -v pw-play > /dev/null 2>&1; then
-    pw-play "$TIMER_BELL" 2> /dev/null && return 0
-  fi
-  if [[ -w /dev/tty ]]; then
-    # the redirection itself can still fail between the -w test and the
-    # open (tty revoked, session teardown); a bell is never worth erroring
-    printf '\a' > /dev/tty 2> /dev/null || true
-  fi
-  return 0
-}
-
-# --- state files -------------------------------------------------------------
-
-ensure_state_dir() {
-  if [[ ! -d $STATE_BASE ]]; then
-    mkdir -p "$STATE_BASE"
-    chmod 700 "$STATE_BASE"
-  fi
-  # Anyone can make the fallback's name in /tmp first, and lead it to files that
-  # --list would then delete as corrupt.
-  if [[ -z ${XDG_RUNTIME_DIR:-} ]] && [[ -L $STATE_BASE || ! -O $STATE_BASE ]]; then
-    printf '%s: %s is not a directory of yours\n' "$PROG" "$STATE_BASE" >&2
-    exit 1
-  fi
-  mkdir -p "$STATE_DIR"
-  chmod 700 "$STATE_DIR"
-}
-
-alloc_id() { # echoes a fresh id, file already claimed
-  local i
-  for ((i = 1; i < 10000; i++)); do
-    if (
-      set -C
-      : > "$STATE_DIR/$i"
-    ) 2> /dev/null; then
-      printf '%s\n' "$i"
-      return 0
-    fi
-  done
-  printf '%s: no free timer id\n' "$PROG" >&2
+} # usage error
+fail() {
+  err "$*"
   exit 1
 }
 
-# When a process started, in clock ticks since the boot: with its id, which is
-# used again, it names one process. Nothing where there is none.
-started() {
-  local stat
-  { read -r stat < "/proc/$1/stat"; } 2> /dev/null || return 0
-  # the 22nd field, counted after the name, which can hold spaces and brackets
-  read -r -a stat <<< "${stat##*) }"
-  printf '%s' "${stat[19]}"
-}
-running() { # after read_state
-  if [[ -n $R_START ]]; then
-    [[ $(started "$R_PID") == "$R_START" ]]
-  else # written before the file held START: by the command, alone or after its shell
-    [[ $(tr '\0' ' ' 2> /dev/null < "/proc/$R_PID/cmdline") =~ ^([^ ]*bash )?([^ ]*/)?timer(\.sh)?( |$) ]]
-  fi
-} 2> /dev/null
+# ---------- options ----------
 
-write_state() { # write_state FILE END DUR PID MODE
-  # Atomic: tmp + mv, because two writers exist (the parent records the
-  # timer, the detached child rewrites it once to advertise its real pid)
-  # and --list may read at any instant — a truncate-then-write here would
-  # let a reader see a half-written file and mistake a live timer for a
-  # corpse. The tmp name is dotted so the lister's glob never sees it.
-  local tmp=${1%/*}/.${1##*/}.tmp
-  printf 'END=%s\nDUR=%s\nPID=%s\nSTART=%s\nNOTIFY=%s\nBEEP=%s\nMODE=%s\n' \
-    "$2" "$3" "$4" "$(started "$4")" "$NOTIFY" "$BEEP" "$5" > "$tmp"
-  mv -f "$tmp" "$1"
-}
-
-read_state() { # read_state FILE — sets R_END R_DUR R_PID R_START R_NOTIFY R_BEEP
-  R_END="" R_DUR="" R_PID="" R_START="" R_NOTIFY=1 R_BEEP=0
-  local k v
-  while IFS='=' read -r k v; do
-    case $k in
-      END) R_END=$v ;;
-      DUR) R_DUR=$v ;;
-      PID) R_PID=$v ;;
-      START) R_START=$v ;;
-      NOTIFY) R_NOTIFY=$v ;;
-      BEEP) R_BEEP=$v ;;
-      MODE) : ;; # stored for humans reading the file; nothing parses it yet
-    esac
-  done < "$1"
-}
-
-# --- actions -----------------------------------------------------------------
-
-list_timers() {
-  ensure_state_dir
-  local now f id any=0
-  now=$(date +%s)
-  for f in "$STATE_DIR"/*; do
-    [[ -e $f ]] || continue
-    id=${f##*/}
-    # An EMPTY file is a timer being born: alloc_id claims the name with
-    # `: >` a moment before write_state fills it. Skipping (not pruning) it
-    # closes a double race: a --list landing in that
-    # window used to remove the claimed id, letting a second start reclaim
-    # it and the first overwrite the second's state.
-    [[ -s $f ]] || continue
-    read_state "$f"
-    # prune: corrupt (non-numeric fields would blow up the arithmetic below
-    # and take --list down with them) or process gone (crash, host reboot on
-    # the /tmp fallback)
-    # PID 0 is the placeholder a background start writes before its child
-    # advertises itself — the same being-born state as the empty file
-    # above, so it is skipped, not pruned (and never handed to kill -0,
-    # where 0 means "my own process group").
-    [[ $R_PID == 0 ]] && continue
-    if [[ ! $R_END =~ ^[0-9]+$ || ! $R_PID =~ ^[0-9]+$ ]] ||
-      ! running; then
-      rm -f "$f"
-      continue
-    fi
-    # due, and its child about to ring: up to 30 s late after a suspend
-    ((R_END <= now)) && continue
-    if ((any == 0)); then
-      printf '%-4s %-10s %-15s %s\n' ID LEFT ENDS DURATION
-      any=1
-    fi
-    local left parts ph pm ps
-    left=$((R_END - now))
-    read -r ph pm ps _ <<< "$(hms "$left")"
-    parts="$ph:$pm:$ps"
-    printf '%-4s %-10s %-15s %s\n' "$id" "$parts" "$(ends_at "$now" "$R_END")" "$R_DUR"
-  done
-  ((any)) || printf 'no active timers\n'
-}
-
-kill_one() { # kill_one ID -> 0 killed, 1 no such timer
-  local f=$STATE_DIR/$1 tries
-  [[ -f $f ]] || return 1
-  # PID 0 is the parent's placeholder, written in the instant before the
-  # detached child advertises its real pid. Signalling it would be
-  # `kill 0` — TERM to the CALLER'S whole process group — and removing the
-  # file is not enough: the child may have read it, and would write it again.
-  # So the child is given a moment to come up.
-  for ((tries = 0; tries < 50; tries++)); do
-    read_state "$f" 2> /dev/null || return 1
-    [[ $R_PID =~ ^0?$ ]] || break
-    sleep 0.1
-  done
-  if [[ $R_PID =~ ^[1-9][0-9]*$ ]] && running; then
-    kill "$R_PID" 2> /dev/null || true
-  fi
-  rm -f "$f"
-  printf 'timer %s cancelled\n' "$1"
-}
-
-kill_all() {
-  ensure_state_dir
-  local f any=0
-  for f in "$STATE_DIR"/*; do
-    [[ -e $f ]] || continue
-    if kill_one "${f##*/}"; then any=1; fi
-  done
-  ((any)) || printf 'no active timers\n'
-}
-
-# Internal mode: the detached child. Sleeps out the remainder, notifies,
-# removes its state file. TERM (from --kill) lands between `wait` returning
-# and the trap running, so cleanup happens on every exit path.
-wait_mode() {
-  local f=$STATE_DIR/$WAIT_ID
-  [[ -f $f ]] || exit 0
-  read_state "$f"
-  # Normalise the two booleans read from disk before anything arithmetic
-  # sees them: this file is self-written, but a corrupt value reaching
-  # (( )) would kill the child mid-finish under errexit, and a dead default
-  # beats a dead child. Anything that is not the written 0/1 collapses.
-  NOTIFY=1
-  [[ $R_NOTIFY == 0 ]] && NOTIFY=0
-  BEEP=0
-  [[ $R_BEEP == 1 ]] && BEEP=1
-  # shellcheck disable=SC2064  # expand $f now: the trap must survive cd/unset
-  trap "rm -f '$f'" EXIT
-  trap 'exit 143' TERM
-  # advertise our real pid (the parent wrote a placeholder before exec)
-  write_state "$f" "$R_END" "$R_DUR" "$$" bg
-  local now left
-  # In steps against the wall clock: one long sleep stops while suspended.
-  while now=$(date +%s) && left=$((R_END - now)) && ((left > 0)); do
-    sleep "$((left < 30 ? left : 30))" &
-    wait $! || exit 143
-  done
-  notify "Timer done" "$R_DUR is up (timer $WAIT_ID)"
-  beep
-}
-
-run_background() { # run_background TOTAL DUR_HUMAN
-  ensure_state_dir
-  local id f now end
-  id=$(alloc_id)
-  f=$STATE_DIR/$id
-  now=$(date +%s)
-  end=$((now + $1))
-  write_state "$f" "$end" "$2" 0 bg
-  setsid "$0" --__wait "$id" > /dev/null 2>&1 < /dev/null &
-  # Until the child has written its pid, --list does not show the timer. A
-  # file that is gone is a timer that rang or was cancelled already.
-  local ends tries
-  for ((tries = 0; tries < 100; tries++)); do
-    read_state "$f" 2> /dev/null || break
-    [[ $R_PID == 0 ]] || break
-    sleep 0.05
-  done
-  ends=$(ends_at "$now" "$end")
-  printf 'timer %s started in the background — %s, ends %s\n' "$id" "$2" "$ends"
-}
-
-run_foreground() { # run_foreground TOTAL DUR_HUMAN
-  ensure_state_dir
-  # FG_FILE/FG_TTY are deliberately NOT local: the EXIT trap fires after this
-  # function has returned, when its locals no longer exist — under `set -u`
-  # a local here made cleanup itself crash and leak the state file (caught
-  # by the mock battery: three failures, one root cause).
-  local id now end
-  FG_TTY=0
-  id=$(alloc_id)
-  FG_FILE=$STATE_DIR/$id
-  now=$(date +%s)
-  end=$((now + $1))
-  write_state "$FG_FILE" "$end" "$2" "$$" fg
-  [[ -t 1 ]] && FG_TTY=1
-
-  cleanup() {
-    rm -f "$FG_FILE"
-    ((FG_TTY)) && printf '\e[?25h' # cursor back on
-    return 0
-  }
-  trap cleanup EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-
-  local ends
-  ends=$(ends_at "$now" "$end")
-
-  ((FG_TTY)) && printf '\e[?25l'
-  local first=1 left h m s w
-  while :; do
-    now=$(date +%s)
-    left=$((end - now))
-    ((left < 0)) && left=0
-    read -r h m s w <<< "$(hms "$left")"
-    if ((FG_TTY)); then
-      # 4-line frame, repainted in place: header, values, gap, conclusion.
-      ((first)) || printf '\e[4A'
-      first=0
-      printf '\r\e[2K %*s  %*s  %*s\n' "$w" H "$w" M "$w" S
-      printf '\r\e[2K %s  %s  %s\n' "$h" "$m" "$s"
-      printf '\r\e[2K\n'
-      printf '\r\e[2Kends %s\n' "$ends"
-    else
-      # not a terminal: one plain line per tick — pipeable, testable
-      printf 'H %s  M %s  S %s   ends %s\n' "$h" "$m" "$s" "$ends"
-    fi
-    ((left == 0)) && break
-    sleep 1 &
-    wait $! || exit 143
-  done
-  notify "Timer done" "$2 is up (timer $id)"
-  beep
-}
-
-# --- argument parsing ---------------------------------------------------------
-
-need_val() { # need_val FLAG VALUE-OR-EMPTY
-  [[ -n ${2:-} ]] || die "$1 needs a value"
+need_value() { # need_value FLAG VALUE-OR-EMPTY
+  [[ -n $2 ]] || die "option '$1' requires a value"
+  [[ $2 != -* ]] || die "option '$1' was given '$2', which looks like another option"
 }
 
 parse_args() {
-  local positional=""
-  while (($#)); do
+  while (($# > 0)); do
     case $1 in
-      -h | --help) ACTION=help ;;
-      -t | --time)
-        need_val "$1" "${2:-}"
-        TIME_STR=$2
+      -t | --time | -H | --hours | -M | --minutes | -S | --seconds | -k | --kill)
+        need_value "$1" "${2-}"
+        set_option "$1" "$2"
         shift
         ;;
-      --time=*) TIME_STR=${1#*=} ;;
-      -H | --hours)
-        need_val "$1" "${2:-}"
-        HOURS=$2
-        shift
+      -t=* | --time=* | -H=* | --hours=* | -M=* | --minutes=* | -S=* | --seconds=* | -k=* | --kill=*)
+        need_value "${1%%=*}" "${1#*=}"
+        set_option "${1%%=*}" "${1#*=}"
         ;;
-      --hours=*) HOURS=${1#*=} ;;
-      -M | --minutes)
-        need_val "$1" "${2:-}"
-        MINUTES=$2
-        shift
-        ;;
-      --minutes=*) MINUTES=${1#*=} ;;
-      -S | --seconds)
-        need_val "$1" "${2:-}"
-        SECONDS_ARG=$2
-        shift
-        ;;
-      --seconds=*) SECONDS_ARG=${1#*=} ;;
       -b | --background) BACKGROUND=1 ;;
-      -l | --list) ACTION=list ;;
-      -k | --kill)
-        need_val "$1" "${2:-}"
-        ACTION='kill'
-        KILL_ID=$2
-        shift
-        ;;
-      --kill=*)
-        ACTION='kill'
-        KILL_ID=${1#*=}
-        ;;
-      -K | --kill-all) ACTION=kill-all ;;
-      -n | --disable-notifications) NOTIFY=0 ;;
       -B | --beep) BEEP=1 ;;
-      --__wait) # internal, undocumented: the detached child re-entering
-        WAIT_ID=${2:-}
-        shift
+      -n | --disable-notifications) NOTIFY=0 ;;
+      -l | --list) set_action list ;;
+      -K | --kill-all) set_action kill-all ;;
+      -h | --help)
+        usage
+        exit 0
         ;;
-      -*) die "unknown flag: $1" ;;
-      *)
-        [[ -z $positional ]] || die "more than one duration given: '$positional' and '$1'"
-        positional=$1
-        ;;
+      -*) die "unknown option: $1" ;;
+      *) set_duration "$1" ;;
     esac
     shift
   done
-
-  # -- cross-flag validation, all of it in one place --
-  [[ -n $WAIT_ID ]] && {
-    # Internal, but still reachable from a command line: the id becomes a
-    # path under the state dir AND the argument of an rm-on-exit trap, so
-    # anything but a plain number is refused before either happens.
-    [[ $WAIT_ID =~ ^[0-9]+$ ]] || die "--__wait is internal and takes a numeric id"
-    ACTION='wait'
-    return 0
-  }
-  [[ $ACTION == help ]] && return 0
-
-  local hms_given=0
-  [[ -n $HOURS$MINUTES$SECONDS_ARG ]] && hms_given=1
-  if [[ -n $TIME_STR && -n $positional ]]; then
-    die "--time and a bare duration are the same thing — give one"
-  fi
-  [[ -n $positional ]] && TIME_STR=$positional
-  if [[ -n $TIME_STR ]] && ((hms_given)); then
-    die "--time/DURATION and --hours/--minutes/--seconds are mutually exclusive"
-  fi
-
-  if [[ $ACTION == list || $ACTION == kill || $ACTION == kill-all ]]; then
-    if [[ -n $TIME_STR ]] || ((hms_given)) || ((BACKGROUND)) || ((NOTIFY == 0)) || ((BEEP)); then
-      die "--list/--kill/--kill-all take no other flags"
-    fi
-    [[ $ACTION == kill ]] && [[ ! $KILL_ID =~ ^[0-9]+$ ]] && die "--kill takes a numeric id"
-    return 0
-  fi
-
-  # ACTION=run: a duration is required, from one source
-  if [[ -n $TIME_STR ]]; then
-    TOTAL=$(parse_duration "$TIME_STR") ||
-      die "bad duration '$TIME_STR' — grammar is (Nh)(Nm)(Ns), e.g. 90m, 1h20m10s"
-  elif ((hms_given)); then
-    local part
-    for part in "$HOURS" "$MINUTES" "$SECONDS_ARG"; do
-      [[ -z $part || $part =~ ^[0-9]+$ ]] || die "--hours/--minutes/--seconds take integers, got '$part'"
-    done
-    TOTAL=$(((10#${HOURS:-0} * 3600) + (10#${MINUTES:-0} * 60) + 10#${SECONDS_ARG:-0}))
-    ((TOTAL > 0)) || die "that adds up to zero seconds"
-  else
-    die "no duration given"
-  fi
 }
 
-main() {
-  TOTAL=""
-  parse_args "$@"
-  case $ACTION in
-    help) usage ;;
-    list) list_timers ;;
-    kill)
-      ensure_state_dir
-      kill_one "$KILL_ID" || die "no timer with id $KILL_ID"
-      ;;
-    kill-all) kill_all ;;
-    wait) wait_mode ;;
-    run)
-      local human
-      human=$(human_dur "$TOTAL")
-      if ((BACKGROUND)); then
-        run_background "$TOTAL" "$human"
-      else
-        run_foreground "$TOTAL" "$human"
-      fi
+set_option() {
+  case $1 in
+    -t | --time) set_duration "$2" ;;
+    -H | --hours) HOURS=$2 ;;
+    -M | --minutes) MINUTES=$2 ;;
+    -S | --seconds) SECS=$2 ;;
+    *)
+      set_action kill
+      KILL_ID=$2
       ;;
   esac
 }
 
-if [[ ${TIMER_LIB_ONLY:-0} != 1 ]]; then
-  main "$@"
-fi
+set_duration() {
+  [[ -z $DURATION ]] || die "more than one duration: '$DURATION' and '$1'"
+  [[ -n $1 ]] || die "a duration is empty"
+  DURATION=$1
+}
+
+set_action() {
+  [[ $ACTION == run ]] || die "--list, --kill and --kill-all are given one at a time"
+  ACTION=$1
+}
+
+# check_args: that they go together. Sets TOTAL. Seven digits each are far from an overflow.
+check_args() {
+  local parts=$HOURS$MINUTES$SECS part
+  if [[ $ACTION != run ]]; then
+    if [[ -n $DURATION$parts ]] || ((BACKGROUND || BEEP || ! NOTIFY)); then
+      die "--$ACTION takes no other option"
+    fi
+    [[ $ACTION != kill || $KILL_ID =~ ^[0-9]+$ ]] || die "'$KILL_ID' is no timer's id, which is a number"
+    return
+  fi
+  if [[ -n $DURATION ]]; then
+    [[ -z $parts ]] || die "a duration, and --hours, --minutes or --seconds, are given one or the other"
+    [[ $DURATION =~ ^(0*([0-9]{1,7})[hH])?(0*([0-9]{1,7})[mM])?(0*([0-9]{1,7})[sS])?$ ]] ||
+      die "'$DURATION' is no duration such as 90m or 1h20m10s"
+    HOURS=${BASH_REMATCH[2]} MINUTES=${BASH_REMATCH[4]} SECS=${BASH_REMATCH[6]}
+  elif [[ -z $parts ]]; then
+    die "no duration given"
+  fi
+  for part in "$HOURS" "$MINUTES" "$SECS"; do
+    [[ $part =~ ^(0*[0-9]{1,7})?$ ]] || die "'$part' is no whole number of up to 7 digits"
+  done
+  TOTAL=$((10#0$HOURS * 3600 + 10#0$MINUTES * 60 + 10#0$SECS)) # 10#: a zero ahead is not octal
+  ((TOTAL > 0)) || die "the duration is zero"
+}
+
+# ---------- time, in hundredths of a second ----------
+
+# read_uptime: sets NOW to the time since the boot, suspended or not. Unlike the hour, nobody sets it.
+read_uptime() {
+  local up
+  read -r up _ < /proc/uptime
+  NOW=$((10#${up/./}))
+}
+
+# read_clock: sets CLOCK to the hour, since 1970
+read_clock() {
+  local micro=${EPOCHREALTIME/[.,]/}
+  CLOCK=$((micro / 10000))
+}
+
+# local_day SECONDS: sets DAY to the number of the local day. By the offset from UTC: a day can have 23
+# hours, and no midnight.
+local_day() {
+  local offset
+  printf -v offset '%(%z)T' "$1" # +hhmm
+  offset="${offset:0:1}$((10#${offset:1:2} * 3600 + 10#${offset:3:2} * 60))"
+  DAY=$((($1 + offset) / 86400))
+}
+
+# when LEFT END: sets WHEN to the hour that a timer ends, "HH:MM:SS", and the days until then, " +Nd".
+# END is what was found at its start. It is kept, as two clocks read one after the other can give the
+# second beside it, unless the clock was set since.
+when() {
+  local end=$2 off today
+  read_clock
+  off=$((CLOCK + $1 - end))
+  ((off > -100 && off < 100)) || end=$((CLOCK + $1))
+  printf -v WHEN '%(%H:%M:%S)T' "$((end / 100))"
+  local_day "$((CLOCK / 100))"
+  today=$DAY
+  local_day "$((end / 100))"
+  ((DAY <= today)) || WHEN+=" +$((DAY - today))d"
+}
+
+# split LEFT: sets H, M and S, zero-padded to one width. Rounded up: a second that has begun is shown.
+split() {
+  local left=$((($1 + 99) / 100))
+  H=$((left / 3600))
+  local width=$((${#H} > 2 ? ${#H} : 2))
+  printf -v H '%0*d' "$width" "$H"
+  printf -v M '%0*d' "$width" "$((left % 3600 / 60))"
+  printf -v S '%0*d' "$width" "$((left % 60))"
+}
+
+# name_duration SECONDS: sets NAME to it, as "1h 20m 10s"
+name_duration() {
+  local h=$(($1 / 3600)) m=$(($1 % 3600 / 60)) s=$(($1 % 60))
+  NAME=""
+  ((h == 0)) || NAME+=" ${h}h"
+  ((m == 0)) || NAME+=" ${m}m"
+  ((s == 0)) || NAME+=" ${s}s"
+  NAME=${NAME# }
+}
+
+# ---------- the files of the timers ----------
+
+# A timer has $STATE_DIR/ID and holds its lock: who has the lock owns the file, and one that nobody has
+# locked is a dead timer's. A lock ends with its process, however that ends; a process's id is used again.
+
+make_state_dir() {
+  umask 077
+  mkdir -p -- "$BASE" || fail "cannot make $BASE"
+  # Anyone can make the name in /tmp first.
+  if [[ $BASE != "${XDG_RUNTIME_DIR-}" ]] && [[ -L $BASE || ! -O $BASE ]]; then
+    fail "$BASE is not a directory of yours"
+  fi
+  mkdir -p -- "$STATE_DIR" || fail "cannot make $STATE_DIR"
+}
+
+# read_state FILE: sets END, ENDS_AT, PID and NAME. Fails if it is no timer's, as one of another version.
+read_state() {
+  local line
+  { IFS= read -r line < "$1"; } 2> /dev/null || return 1
+  [[ $line =~ ^end=([0-9]{1,15})\ at=([0-9]{1,15})\ pid=([1-9][0-9]{0,9})\ ([0-9hms\ ]+)$ ]] || return 1
+  END=$((10#${BASH_REMATCH[1]})) ENDS_AT=$((10#${BASH_REMATCH[2]})) PID=${BASH_REMATCH[3]} NAME=${BASH_REMATCH[4]}
+}
+
+# claim: takes the first free id, and sets ID, STATE and LOCK. What is not a timer's is left alone.
+claim() {
+  local file
+  for ((ID = 1; ID < 10000; ID++)); do
+    file=$STATE_DIR/$ID
+    [[ ! -e $file || -f $file ]] || continue
+    { exec {LOCK}>> "$file"; } 2> /dev/null || fail "cannot write in $STATE_DIR"
+    # The name can lead to another file by now, if a timer ended.
+    if flock -n "$LOCK" && [[ $file -ef /dev/fd/$LOCK ]] && { [[ ! -s $file ]] || read_state "$file"; }; then
+      STATE=$file
+      return
+    fi
+    exec {LOCK}>&-
+  done
+  fail "no free id in $STATE_DIR"
+}
+
+# release: gives up the id. Another timer can have it, if the directory was made anew after a logout.
+release() {
+  if [[ -n $STATE && $STATE -ef /dev/fd/$LOCK ]]; then rm -f -- "$STATE"; fi
+  STATE=""
+}
+
+# read_ids: sets IDS to those that have a file, in their order
+read_ids() {
+  local file
+  mapfile -t IDS < <(
+    for file in "$STATE_DIR"/*; do
+      [[ ! ${file##*/} =~ ^[1-9][0-9]{0,3}$ ]] || echo "${file##*/}"
+    done | sort -n
+  )
+}
+
+# open_timer ID: opens its file as SEEN, and reads it. Fails if no timer has that id.
+open_timer() {
+  { exec {SEEN}< "$STATE_DIR/$1"; } 2> /dev/null || return 1
+  if ! flock -ns "$SEEN" && read_state "$STATE_DIR/$1"; then return 0; fi
+  exec {SEEN}<&-
+  return 1
+}
+
+list_timers() {
+  local id left any=0
+  read_ids
+  for id in "${IDS[@]}"; do
+    open_timer "$id" || continue
+    exec {SEEN}<&-
+    read_uptime
+    left=$((END > NOW ? END - NOW : 0)) # due, if it was suspended, and about to ring
+    split "$left"
+    when "$left" "$ENDS_AT"
+    ((any++)) || printf '%-4s %-10s %-15s %s\n' ID LEFT ENDS DURATION
+    printf '%-4s %-10s %-15s %s\n' "$id" "$H:$M:$S" "$WHEN" "$NAME"
+  done
+  ((any)) || echo "no active timers"
+}
+
+# kill_timer ID: returns 1 if there is none, 2 if it does not end. It removes its file itself.
+kill_timer() {
+  local status=0
+  open_timer "$1" || return 1
+  kill -s TERM "$PID" 2> /dev/null || true
+  kill -s CONT "$PID" 2> /dev/null || true # a stopped one gets no other signal
+  if flock -s -w 5 "$SEEN"; then
+    echo "timer $1 cancelled"
+  else
+    err "timer $1 does not end: its process is $PID"
+    status=2
+  fi
+  exec {SEEN}<&-
+  return "$status"
+}
+
+kill_all() {
+  local id status any=0 failed=0
+  read_ids
+  for id in "${IDS[@]}"; do
+    status=0
+    kill_timer "$id" || status=$?
+    ((status == 1)) || any=1
+    ((status < 2)) || failed=1
+  done
+  ((any)) || echo "no active timers"
+  return "$failed"
+}
+
+# ---------- a timer ----------
+
+# detach OPTION...: starts this script again, in a session of its own, and prints the line that it says
+# once it runs. If it ends before, there is none.
+detach() {
+  local line
+  IFS= read -r line < <(
+    export TIMER_DETACHED=1
+    exec setsid "$BASH" -- "$0" "$@" < /dev/null
+  ) || fail "the timer did not start"
+  printf '%s\n' "$line"
+}
+
+# let_go: of the caller's files, and of its directory, which could not be unmounted
+let_go() {
+  local fd
+  unset TIMER_DETACHED
+  cd /
+  for fd in "/proc/$$/fd"/*; do
+    fd=${fd##*/}
+    ((fd < 3 || fd == 255)) || exec {fd}>&- # 255 is Bash's own, for the script
+  done
+}
+
+paint() {
+  if [[ ! -t 1 ]]; then
+    printf 'H %s  M %s  S %s   ends %s\n' "$H" "$M" "$S" "$WHEN"
+    return
+  fi
+  ((FRAME == 0)) || printf '\e[4A'
+  FRAME=1
+  printf '\r\e[2K %*s  %*s  %*s\n' "${#H}" H "${#H}" M "${#H}" S
+  printf '\r\e[2K %s  %s  %s\n\r\e[2K\n\r\e[2Kends %s\n' "$H" "$M" "$S" "$WHEN"
+}
+
+ring() {
+  if ((NOTIFY)); then # -t 0: it never expires. A server that does not answer would hold it for ever.
+    timeout 5 notify-send -a timer -t 0 "Timer done" "$NAME is up (timer $ID)" > /dev/null 2>&1 &
+  fi
+  # nix/packages.nix sets TIMER_BELL. The terminal's bell, if there is a terminal, is the next best.
+  if ((BEEP)) && ! pw-play "${TIMER_BELL-}" > /dev/null 2>&1; then
+    { printf '\a' > /dev/tty; } 2> /dev/null || true
+  fi
+  wait
+}
+
+run_timer() {
+  local signal silence left step
+  trap release EXIT
+  # The signal again, so that the caller sees what ended the script: a loop in a shell goes on after a
+  # Ctrl-C if its command only exits.
+  for signal in HUP INT TERM; do
+    # shellcheck disable=SC2064  # $signal is this one's now
+    trap "trap - $signal; kill -s $signal \$\$" "$signal"
+  done
+  trap 'FRAME=0' CONT # after a Ctrl-Z, other lines are where the frame was
+
+  # A read of a pipe that nobody writes to is a sleep that a signal ends at once, with no process.
+  exec {silence}<> <(:)
+  wait "$!" 2> /dev/null || true # no zombie; Bash can have forgotten it, and fails then
+
+  claim
+  name_duration "$TOTAL"
+  read_uptime
+  read_clock
+  END=$((NOW + TOTAL * 100))
+  ENDS_AT=$((CLOCK + TOTAL * 100))
+  printf 'end=%s at=%s pid=%s %s\n' "$END" "$ENDS_AT" "$$" "$NAME" > "$STATE" || fail "cannot write $STATE"
+  chmod +t -- "$STATE" # the XDG specification: not to be cleaned up while it is old
+  if ((BACKGROUND)); then
+    when "$((TOTAL * 100))" "$ENDS_AT"
+    printf 'timer %s started in the background — %s, ends %s\n' "$ID" "$NAME" "$WHEN"
+    exec > /dev/null 2>&1
+  fi
+
+  while :; do
+    read_uptime
+    left=$((END > NOW ? END - NOW : 0))
+    if ((BACKGROUND)); then
+      step=$((left < 3000 ? left : 3000)) # no longer: a sleep stands still while suspended
+    else
+      split "$left"
+      when "$left" "$ENDS_AT"
+      paint
+      step=$((left % 100 ? left % 100 : 100)) # to the next whole second
+    fi
+    ((left > 0)) || break
+    printf -v step '%d.%02d' "$((step / 100))" "$((step % 100))"
+    read -r -t "$step" -u "$silence" || true
+  done
+  release
+  ring
+}
+
+main() {
+  parse_args "$@"
+  check_args
+  if ((BACKGROUND)); then
+    if [[ -z ${TIMER_DETACHED-} ]]; then
+      detach "$@"
+      return
+    fi
+    let_go
+  fi
+  make_state_dir
+  case $ACTION in
+    list) list_timers ;;
+    kill-all) kill_all ;;
+    kill)
+      local status=0
+      kill_timer "$KILL_ID" || status=$?
+      ((status != 1)) || err "no timer with id $KILL_ID"
+      ((status == 0))
+      ;;
+    *) run_timer ;;
+  esac
+}
+
+main "$@"
