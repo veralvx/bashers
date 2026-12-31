@@ -21,6 +21,8 @@ A new tool is all of these, and a line of the README's table.
   use of it is a breaking change (section 6).
 - **Never set `PATH` in a script**, and declare every command it calls in `runtimeInputs`: nothing in
   the build finds a missing one.
+- **Use the program that fits the task best**, a GNU or Linux one included, even if it is a new
+  dependency: work around its absence only if it was tried and is no better. Then declare it.
 - **`set -euo pipefail`**, unless the script handles its errors itself and says so.
 
 ## 3. Tests

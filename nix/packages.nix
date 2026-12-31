@@ -88,10 +88,11 @@ lib.mapAttrs tool {
     description = "Compress a PDF, to a size cap if asked";
     runtimeInputs = with pkgs; [
       ghostscript
+      qpdf # packs a PDF with no loss, and tells one from what is none
+      util-linux # flock, for the workspaces of runs that were killed
       img2pdf # the script's first choice to reassemble pages, so its output is deterministic
       coreutils
       gawk
-      findutils
       gnugrep
     ];
     inheritPath = false;
