@@ -20,17 +20,45 @@ run.
 
 ## compresspdf
 
-It tries what keeps the text first, then, under a size cap that needs it, makes images of the pages.
-`img2pdf` is a declared dependency so that this choice of assembler, and so the output, is always
-the same; `magick` and `convert` are for a script run without the package.
+It tries what loses the least first, and stops at what fits the cap:
 
-A file that would only grow is copied. Not with `--grayscale`, which asks for another file, nor under
-a size cap.
+1. the file as it is, then packed anew by qpdf: nothing is lost, form fields and layers included;
+2. written anew by Ghostscript: images above 225 DPI go to 150, 1-bit ones above 450 to 300, and form
+   fields become part of the page;
+3. the same, with images at the highest resolution that fits, from 40 to 150 DPI, 1-bit ones at twice
+   it;
+4. images of the pages, where the text is lost.
+
+With no cap, it is the smallest of the first two. `--grayscale` begins at the second.
+
+`img2pdf` is a declared dependency so that the choice of assembler, and so the output, is always the
+same; `magick` and `convert` are for a script run without the package.
+
+Each search begins at the lowest resolution, the fastest, which says whether any fits. Then each guess
+is made on the size growing as the square of the resolution, and the search stops within 3% of the
+best if it does grow with it. Ghostscript lowers a 1-bit image, or one with a palette, by whole
+factors only, and without smoothing it: one with a palette can look worse than an image of its page.
+
+A cap that nothing meets is a failure, with the smallest PDF it made, or the input if that is
+smaller: pages as images can be many times larger than the text they show. A program that fails, as on
+a full disk, ends the run: to take that for a PDF that is too large would lower the quality instead.
+
+What a screen shows is what is kept (`-dPrinted=false`): Ghostscript takes a file it writes for a
+print, and leaves out the form fields that have no Print flag, and, from pages as images, the notes.
+What is only for print goes instead: form fields and, from pages as images, notes and layers. Pages as
+images are cut to their crop box, as a viewer does, or what it hides would be back. Pages are not
+turned, which `/ebook` does to follow their text.
 
 Ghostscript makes an empty PDF of a file it cannot read, and for one protected by a password exits 0
 too. So its log must name a page read before the output counts as one. Of a damaged file it keeps
-what it could read, and exits 0: the log says so, and the tool repeats it as a warning. It says
-nothing of a page whose content is missing altogether, which the format allows.
+what it could read, and exits 0: the log says so, and how many pages it read of how many, and the tool
+repeats it as a warning. It says nothing of a page whose content is missing altogether, which the
+format allows. It complains of a sound file that is encrypted, so it is given one that qpdf decrypted.
+
+The output is written beside its place and renamed: the workspace is usually on another file system,
+from which a move is a copy, and a full disk would leave neither the old file nor the new. So its
+directory must be writable, and a hard link to the old file keeps the old one. A new file can be read by no
+one who could not read the input.
 
 ## flash and persist
 

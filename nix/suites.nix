@@ -17,10 +17,10 @@ in
   bin2chd = raw "bin2chd";
   cargo-hash = raw "cargo-hash";
   clean-caches = installed [ "clean-caches" ];
-  compresspdf = with' [
-    pkgs.ghostscript
-    pkgs.poppler-utils # pdftotext
-  ] (installed [ "compresspdf" ]);
+  # and what the script itself needs, for the cases that stub a program
+  compresspdf =
+    with' (tools.compresspdf.runtimeInputs ++ [ pkgs.poppler-utils ]) # pdftotext pdfinfo pdfimages
+      (installed [ "compresspdf" ]);
   # python3 makes its images. Nothing else is added: what the script calls belongs to the package.
   compressman = with' [ pkgs.python3 ] (raw "compressman");
   extractors =

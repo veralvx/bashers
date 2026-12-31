@@ -18,14 +18,16 @@ just checks              # all but the virtual machine
   `extractors`, `rsync-backup`, `sax`, `timer`;
 - **the script itself**, where a stub stands in for a program: the package's own, ahead of `PATH`,
   would hide it. `bin2chd` and `compressman` (`chdman` made to fail), `cargo-hash` (crates.io),
-  `typreview` (Zathura's window).
+  `typreview` (Zathura's window). `compresspdf`, `rsync-backup` and `timer` have cases of it too.
 
 The `starts` check starts every command with an empty environment, and `typreview` on a document,
 as its suite would not miss Zathura.
 
 Not covered: `sax` on the old binary formats, which start LibreOffice; `timer`'s notification and
 sound; `typreview` in the real Zathura, whose links need the caller's `PATH`, without a `/dev/shm`,
-and beside another user's directories; `cargo-hash` against the real crates.io; a disk replaced
+and beside another user's directories; `compresspdf` past 9999 pages, on a full workspace, with
+ImageMagick, on images of more pixels than a JPEG or img2pdf takes, and beside another user's
+directories; `cargo-hash` against the real crates.io; a disk replaced
 while a tool asks; a stick that lies about its size or its writes; file systems that cannot hold
 what ext4 does, such as FAT. Of `flash`: the lock of another process, a mount in another namespace,
 an image on a device above the target, an empty image, an `umount` that fails. Of `persist`: two
