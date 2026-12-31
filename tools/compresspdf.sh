@@ -66,7 +66,8 @@ becomes an image, and its text can no longer be selected. If nothing meets the c
 result is written, and the exit status is 1.
 
 The result says "copied" or "lossless" if nothing was lost. Otherwise the PDF was written anew: its
-form fields became part of the page. Signatures hold only in a copy.
+form fields became part of the page, and its tags for accessibility, its scripts and its protection
+are gone. Signatures hold only in a copy.
 
 Examples:
   $PROG report.pdf                          # best-effort -> report-compressed.pdf
@@ -132,7 +133,7 @@ publish() {
   local mode
   PARTIAL=$(mktemp -- "$(dirname -- "$OUTPUT")/.compresspdf.XXXXXX") || fail "could not write '$OUTPUT'"
   cat -- "$1" > "$PARTIAL" || fail "could not write '$OUTPUT'"
-  # The mode of the file it replaces; or a new file's, but for those who can read the input alone.
+  # The mode of the file it replaces; or a new file's, with no permission that the input lacks.
   if [[ -e $OUTPUT ]]; then
     mode=$(stat -c %a -- "$OUTPUT")
   else
@@ -143,9 +144,9 @@ publish() {
   PARTIAL=""
 }
 
-# pack IN OUT: writes the PDF anew with no loss, its objects compressed. qpdf's exit status: 3 for a
-# file that it had to repair.
-pack() { qpdf --object-streams=generate --recompress-flate --compression-level=9 -- "$1" "$2" >> "$WORK/log" 2>&1; }
+# pack IN OUT [OPTION]...: writes the PDF anew with no loss, its objects compressed. qpdf's exit
+# status: 3 for a file that it had to repair.
+pack() { qpdf --object-streams=generate "${@:3}" -- "$1" "$2" >> "$WORK/log" 2>&1; }
 
 # is_pdf FILE: whether it is one, if damaged or protected by a password
 is_pdf() {
@@ -202,7 +203,7 @@ pages_as_images() {
     # its limit on pixels is against a hostile image: these are ours
     img2pdf) img2pdf --pillow-limit-break --output "$WORK/out.pdf" "${images[@]}" ;;
     *) "$ASSEMBLER" "${images[@]}" "$WORK/out.pdf" ;;
-  esac >> "$WORK/log" 2>&1
+  esac >> "$WORK/log" 2>&1 || return 1 # its own 2 is no matter of pixels
 }
 
 # keep_smallest FILE: moves it to smallest.pdf, unless that is smaller
@@ -350,6 +351,7 @@ main() {
   ((${#pos[@]} >= 1)) || die "no input PDF given"
   ((${#pos[@]} == 1)) || die "expected one input file, got ${#pos[@]}: ${pos[*]}"
   INPUT=${pos[0]}
+  [[ $INPUT != - ]] || INPUT=./- # to stat and cat, the standard input
   [[ -f $INPUT ]] || die "input file not found: $INPUT"
   [[ -r $INPUT ]] || die "input file not readable: $INPUT"
   SOURCE=$INPUT
@@ -373,6 +375,7 @@ main() {
   [[ ! -d $output && $output != */ ]] || die "output path is a directory: $output"
   [[ ! -e $output || -f $output ]] || die "output path is not a regular file: $output"
   OUTPUT=$output
+  [[ $OUTPUT != - ]] || OUTPUT=./-
   if [[ -L $output ]]; then
     OUTPUT=$(readlink -f -- "$output") || die "output path is a broken link: $output"
   fi
@@ -428,8 +431,13 @@ main() {
     fi
     if ! pack "$SOURCE" "$WORK/packed.pdf"; then
       rm -f -- "$WORK/packed.pdf"
-    elif (($(filesize "$WORK/packed.pdf") <= CAP)); then
-      finish "$WORK/packed.pdf" "lossless"
+    else
+      # Its streams too, if that is smaller: an image loses its predictor, and can grow many times.
+      if pack "$SOURCE" "$WORK/repacked.pdf" --recompress-flate --compression-level=9 &&
+        (($(filesize "$WORK/repacked.pdf") < $(filesize "$WORK/packed.pdf"))); then
+        mv -f -- "$WORK/repacked.pdf" "$WORK/packed.pdf"
+      fi
+      (($(filesize "$WORK/packed.pdf") > CAP)) || finish "$WORK/packed.pdf" "lossless"
     fi
   fi
 
@@ -453,7 +461,7 @@ main() {
   fi
 
   # It repairs what it can, and leaves out the rest.
-  total=$(awk '/^Processing pages 1 through [0-9]+\.$/ { print $5 + 0; exit }' "$WORK/log")
+  total=$(awk '/^Processing pages 1 through [0-9]+\.$/ { print $5 + 0; exit }' < "$WORK/log")
   if [[ -n $total ]] && ((pages < total)); then
     err "warning: '$INPUT' is damaged: only $pages of its $total pages could be read"
   elif grep -qE '\*\*\*\* |^GPL Ghostscript .*[Ee]rror' "$WORK/log"; then
@@ -477,8 +485,9 @@ main() {
 
   # ---------- the same, its images at a lower resolution ----------
   printf '  with images at 150 dpi: %s > target — lowering their resolution…\n' "$(human "$size")"
-  if search rewrite 150; then
-    finish "$WORK/best.pdf" "vector-preserving$gray, images at up to $DPI dpi"
+  # Up to 225: the first left the images of less as they were.
+  if search rewrite 225; then
+    finish "$WORK/best.pdf" "vector-preserving$gray, images at up to $DPI dpi (1-bit: $((2 * DPI)))"
   fi
 
   # ---------- each page an image ----------

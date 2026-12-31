@@ -232,6 +232,24 @@ check "a cap that packing meets" exits 0 compresspdf loose.pdf -t "$(($(size loo
 check "loses nothing" says lossless
 check "not a form field" sh -c 'qpdf --qdf packed.pdf - 2> /dev/null | grep -aq /AcroForm'
 
+# A PNG's stream is smaller for its predictor, which packing must not drop.
+gs -q -dNOPAUSE -dBATCH -sDEVICE=pnggray -g900x900 -r72 -sOutputFile=smooth.png -c \
+  '/s 900 string def /y 0 def 900 dup scale 900 900 8 [900 0 0 900 0 0]
+   { 0 1 899 { dup dup mul y dup mul add 1500 idiv 255 and s 3 1 roll put } for /y y 1 add def s } image showpage'
+img2pdf smooth.png -o smooth.pdf
+check "a predictor is kept" exits 0 compresspdf smooth.pdf -o smooth-small.pdf
+check "and what it saves" test "$(size smooth-small.pdf)" -le "$(size smooth.pdf)"
+check "in packing too" exits 0 compresspdf smooth.pdf -t "$(($(size smooth.pdf) - 1))" -o smooth-small.pdf
+check "which is enough" says lossless
+
+# A scan of 200 DPI, between what is lowered to 150 and what is asked for.
+gs -q -dNOPAUSE -dBATCH -sDEVICE=jpeg -dJPEGQ=95 -r200 -sOutputFile=scan.jpg dense.pdf 2> /dev/null
+img2pdf scan.jpg -o jpeg.pdf
+exits 0 compresspdf jpeg.pdf -o jpeg-any.pdf
+exits 0 compresspdf jpeg.pdf -t "$(($(size jpeg-any.pdf) * 9 / 10))" -o jpeg-small.pdf
+# shellcheck disable=SC2016  # awk's
+check "a resolution above 150 is tried" sh -c 'pdfimages -list jpeg-small.pdf | awk "END { exit !(\$13 > 155) }"'
+
 # Gray, whatever the way.
 gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOutputFile=red.pdf -c '1 0 0 setrgbcolor 0 0 300 300 rectfill
   0 0 1 setrgbcolor 1 1 4000 { pop rand 600 mod rand 700 mod moveto rand 600 mod rand 700 mod lineto stroke } for showpage'
@@ -257,7 +275,7 @@ check "and is still one" sh -c 'pdfimages -list lowered.pdf | tail -n 1 | grep -
 calls() { wc -l < "$WORK/calls"; }
 gs=$(command -v gs)
 stub gs << STUB
-echo >> "$WORK/calls"
+echo "\$TMPDIR" >> "$WORK/calls"
 exec "$gs" "\$@"
 STUB
 # Its size does not grow as the square of the resolution: lines, and a small image.
@@ -266,14 +284,18 @@ gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -dEncodeGrayImages=false -sOutputFile=
    /s 200 string def 72 72 scale 200 200 8 [200 0 0 200 0 0]
    { 0 1 199 { s exch rand 256 mod put } for s } image showpage'
 exits 0 env PATH="$WORK/stubs:$PATH" bash "$script" uneven.pdf -t 54000 -o few.pdf
+# shellcheck disable=SC2016  # the inner shell's
+check "Ghostscript's temporary files are in the workspace" sh -c '! grep -qx "$TMPDIR" "$1"' sh "$WORK/calls"
 check "few tries, $(calls), find the resolution" test "$(calls)" -le 16
-stub img2pdf << 'STUB'
+for status in 1 2; do
+  stub img2pdf << STUB
 echo boom
-exit 1
+exit $status
 STUB
-check "a program that fails ends the run" exits 1 env PATH="$WORK/stubs:$PATH" bash "$script" dense.pdf -t 60k -o boom.pdf
-check "with what it said" says boom
-check "and no output" test ! -e boom.pdf
+  check "a program that fails, with $status, ends the run" exits 1 env PATH="$WORK/stubs:$PATH" bash "$script" dense.pdf -t 60k -o boom.pdf
+  check "with what it said" says boom
+  check "and no output" test ! -e boom.pdf
+done
 rm "$WORK/stubs/img2pdf"
 stub gs << STUB
 touch "$WORK/started"
@@ -300,6 +322,12 @@ for name in @x.pdf %x.pdf -x.pdf ' x.pdf'; do
   check "a file named '$name'" exits 0 compresspdf -- "$name"
   check "gives its PDF" test -s "./${name%.pdf}-compressed.pdf"
 done
+
+cp tiny.pdf ./-
+check "a file named - is not the standard input" exits 0 sh -c 'echo no | compresspdf -t 5MB -o dash.pdf -- -'
+check "but itself" cmp tiny.pdf dash.pdf
+check "nor one to write" exits 0 compresspdf tiny.pdf -t 5MB --output=-
+check "which says its size" says "$(size tiny.pdf)B)  [already"
 
 mkdir tmp/compresspdf.{ghijkl,abcdef,notours}
 touch tmp/compresspdf.{ghijkl,abcdef}/.compresspdf
