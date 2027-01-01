@@ -38,7 +38,7 @@ in
         "unrar-files"
         "untar-files"
       ]);
-  # and what the script itself needs, for the case that stubs rsync
+  # and what the script itself needs, for the cases that stub a program
   rsync-backup = with' tools.rsync-backup.runtimeInputs (installed [ "rsync-backup" ]);
   # and what the script itself needs, for the cases that stub a program
   sax = with' (tools.sax.runtimeInputs ++ [ pkgs.zip ]) (installed [ "sax" ]) // {

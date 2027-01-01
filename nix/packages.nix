@@ -153,12 +153,13 @@ lib.mapAttrs tool {
   };
 
   rsync-backup = {
-    description = "Mirror a set of paths into a backup directory";
+    description = "Mirror directories and files into a backup directory";
     runtimeInputs = with pkgs; [
-      rsync # the transfer and the deletion
-      coreutils # mkdir basename readlink stat rm cat
-      util-linux # flock, for the one-run-per-target lock
-      findutils # find, only for --exclude-caches
+      rsync
+      coreutils # cat env readlink rm stat touch
+      util-linux # findmnt flock lsblk
+      findutils # find xargs
+      getent
     ];
     inheritPath = false;
   };

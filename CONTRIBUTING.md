@@ -36,7 +36,7 @@ alike.
 ```sh
 just checks              # every check but the virtual machine's, the flake's last
 just test [suite ...]    # the suites, or these
-just vm-test             # flash and persist on real disks: after a change to either
+just vm-test             # flash, persist and rsync-backup on real disks: after a change to one
 just coverage            # the lines the suites run
 just shell-check         # shellcheck and shfmt, the justfile's recipes too
 just python-check        # ruff and ty

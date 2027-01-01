@@ -75,7 +75,7 @@ fail() {
   exit 1
 }
 
-# rsync-backup's: `-i -c` is a forgotten value, not a file named "-c".
+# `-i -c` is a forgotten value, not a file named "-c".
 need_value() { # need_value FLAG VALUE-OR-EMPTY
   [[ -n $2 ]] || die "option '$1' requires a value"
   [[ $2 != -* ]] || die "option '$1' was given '$2', which looks like another option (a value like that goes after the long option and '=')"

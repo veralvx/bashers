@@ -93,7 +93,7 @@ fail_with_log() { # with the end of what the program said
   fail "$*"
 }
 
-# rsync-backup's: `-o -g` is a forgotten value, not a file named "-g".
+# `-o -g` is a forgotten value, not a file named "-g".
 need_value() { # need_value FLAG VALUE-OR-EMPTY
   [[ -n $2 ]] || die "option '$1' requires a value"
   [[ $2 != -* ]] || die "option '$1' was given '$2', which looks like another option (a value like that goes after the long option and '=')"

@@ -1,716 +1,753 @@
 #!/usr/bin/env bash
 #
-# rsync-backup — mirror a fixed set of paths into a backup directory.
-#
-# This script deletes files by design: the target is made to match the sources.
-# The guards below exist because a mis-aimed `rsync --delete` destroys somebody
-# else's data. The reasoning is in docs/rsync-backup.md.
-#
-# rsync(1): --delete "tells rsync to delete extraneous files from the receiving
-# side (ones that aren't on the sending side), but only for the directories that
-# are being synchronized". So syncing ~/Documents into <target>/Documents can
-# delete inside <target>/Documents and nowhere else.
-#
-# Extraneous top-level entries are therefore reported, and removed only under
-# --prune: with --target one level too high, /media/x/stick rather than
-# /media/x/stick/backup, --prune deletes everything else on the stick.
+# rsync-backup — mirror directories and files into a backup directory, with rsync. What it refuses, and
+# why: docs/rsync-backup.md.
 
 set -euo pipefail
-shopt -s inherit_errexit
+shopt -s nullglob dotglob
+# TMOUT limits each read, and RSYNC_* are options to rsync
+unset TMOUT "${!RSYNC_@}"
 
-readonly PROGRAM=rsync-backup
+PROG=${0##*/}
+# The first 43 bytes of a CACHEDIR.TAG: https://bford.info/cachedir/
+SIGNATURE="Signature: 8a477f597d28d172789f06886806bc55"
+DEFAULT_PATHS=(Documents code Music Videos .dotfiles Audios) # in the home directory
 
-# Each is skipped with a warning if absent. ${HOME:-} because set -u would
-# otherwise abort here even when --paths makes the defaults irrelevant; an empty
-# HOME is caught in main.
-readonly DEFAULT_PATHS=(
-  "${HOME:-}/Documents"
-  "${HOME:-}/code"
-  "${HOME:-}/Music"
-  "${HOME:-}/Videos"
-  "${HOME:-}/.dotfiles"
-  "${HOME:-}/Audios"
-)
+TARGET=""
+PATHS=()
+DEFAULTS=0
+DRY_RUN=0
+VERBOSE=0
+PRUNE=0
+ALLOW_EMPTY=0
+EXCLUDE_CACHES=0
+EXCLUDES=()
 
-# Two lists, combined at the end, so the result does not depend on argument
-# order: --paths says what the base list is, --extra-paths what to add to it.
-declare -a BASE_PATHS=()
-declare -a EXTRA_PATHS=()
-declare -a EXCLUDES=()
-declare -a PATHS=()
-target=""
-dry_run=0
-prune=0
-allow_empty=0
-verbose=0
-exclude_caches=0
-worst=0
-interrupted=0
-signal_number=0
+NAMES=() # in the target
+# by name: as it was given, without links, and that it is a default, which may be missing
+declare -A GIVEN=() SOURCES=() OPTIONAL=()
+HOMES=()
+# What is mounted, by ID. FILE_SYSTEMS has their major:minor, and FS_ROOTS the path in them that is mounted
+PARENTS=() MOUNTS=() FILE_SYSTEMS=() FS_ROOTS=() TYPES=() DEVICES=()
+declare -A ON=()      # by the ID of a mount and a path in it: what is mounted there
+declare -A MOUNTED=() # by where: what was mounted there at the start
+ABSENT=()             # where fstab mounts something that was not mounted then
+PATTERNS=()           # of what rsync leaves out, besides EXCLUDES
+PID=""                # of what runs now
+SIGNAL=""             # that came meanwhile
+DONE=0 SKIPPED=0 FAILED=0
 
 usage() {
   cat << EOF
-$PROGRAM — mirror a set of paths into a backup directory.
+$PROG — mirror directories and files into a backup directory
 
-Usage: $PROGRAM --target DIR [options]
+Usage: $PROG -t DIR [options] [PATH...]
 
-  -t, --target DIR       where the backup goes. Created if absent. Required.
-  -p, --paths PATH       a path to back up. Any use replaces the default list;
-                         repeat the flag to name more than one.
-  -e, --extra-paths PATH add a path to the list, whatever the list turns out to
-                         be -- the defaults, or whatever --paths named.
-                         Repeatable, and independent of flag order.
-  -n, --dry-run          show what rsync would do and change nothing.
-  -v, --verbose          list every file rsync transfers, with human-readable
-                         sizes. --dry-run already itemises what it would do.
-      --exclude PATTERN  skip anything matching PATTERN. Repeatable. Passed to
-                         rsync unchanged, so a pattern without a slash matches
-                         at any depth and a leading slash anchors it to the
-                         source. No short form on purpose: rsync's own -x means
-                         something else this script never does.
-                         An exclusion is authoritative for the TARGET too: a
-                         copy an earlier run made is removed. The first run
-                         after adding one can delete a great deal, so preview
-                         it with --dry-run. Patterns apply to a pair's CONTENTS
-                         and cannot remove the pair itself -- to stop backing a
-                         path up, drop it from --paths.
-      --exclude-caches   skip directories holding a valid CACHEDIR.TAG, the
-                         Cache Directory Tagging Specification. Evidence, not a
-                         name: cargo writes one into target/. .gitignore is
-                         deliberately NOT consulted -- it hides .env files and
-                         credentials, which a backup wants most.
-      --allow-empty      sync a source directory that is empty even though its
-                         backup is not. Off: an empty source is usually an
-                         unmounted one, and syncing it deletes the backup.
-      --prune            also delete target entries that match no source. OFF
-                         by default; read the note at the top of this file
-                         before using it.
-  -h, --help             this text.
+Makes DIR/NAME the same as each PATH, where NAME is the last part of the PATH. What is no longer in the
+PATH is deleted from DIR/NAME, once all the rest was copied. Without a PATH, those of this list that
+exist, in the home directory: ${DEFAULT_PATHS[*]}.
 
-Every long option THAT TAKES A VALUE also accepts --option=value, and every
-short option that takes one accepts -o value and -o=value. The switches --
---dry-run, --verbose, --exclude-caches, --prune, --allow-empty -- take no
-value and refuse one, so --prune=yes is an error rather than a synonym.
+Options:
+  -t, --target DIR       where the backup goes (required). It has to exist
+  -d, --defaults         the paths of the list too, with those given
+  -n, --dry-run          show what would be copied and deleted, and change nothing
+  -v, --verbose          list every file that is copied
+      --exclude PATTERN  leave out what matches, in each directory. A pattern of rsync: without a slash it
+                         matches at any depth, with one at its start only at the top of the PATH. Can be
+                         repeated
+      --exclude-caches   leave out directories that are tagged as a cache by a CACHEDIR.TAG
+      --allow-empty      back up a PATH that is empty, or that lacks a disk of /etc/fstab, though its
+                         backup is not: that is refused, as what an unmounted disk looks like
+      --prune            delete from DIR all that is not the backup of a PATH. Only if none failed
+  -h, --help             show this help
 
-A bare -- ends option parsing, but no positional arguments are accepted after
-it: every path goes through --paths or --extra-paths.
+  A value can follow its option after an '=' too.
 
-Exit status: 0 all pairs handled; 1 a pair failed or was refused; 2 the run
-was rejected before anything was touched (bad usage, or an unsafe target);
-130 or 143 interrupted by SIGINT or SIGTERM, which stops the run rather than
-skipping one path, and suppresses --prune.
+What is left out is deleted from the backup too: try a new --exclude, or --prune, with --dry-run.
 
-Default paths (skipped with a warning if missing):
-$(printf '  %s\n' "${DEFAULT_PATHS[@]}")
+Give a directory on the disk of the backup, and not where it is mounted: /media/stick/backup does not
+exist while the stick is not there, and nothing is written to the wrong disk.
 
-Each source is mirrored to <target>/NAME, where NAME is the last component of
-the source AFTER symlinks are resolved -- so a --paths ~/Music that links to
-/mnt/media/audio pairs into <target>/audio. Deletion is scoped to that one
-directory: rsync's --delete acts "only for the directories that are being
-synchronized".
+ACLs and extended attributes are not copied, and owners only by root. On FAT and exFAT, neither are links,
+owners and permissions.
+
+Exit status: 0 if all was backed up; 1 if a PATH is missing or failed, or its backup would be lost, if
+something could not be pruned, if there was nothing to back up, or if the DIR is missing, not mounted, not
+readable, or in use by another $PROG; 2 for a mistake in the options, or a DIR or PATH that is never
+accepted: then nothing was changed; 130 after Ctrl-C, 143 after a SIGTERM.
 EOF
 }
 
-warn() { printf '%s: warning: %s\n' "$PROGRAM" "$*" >&2; }
-
-# Cancelling must stop the run, not one pair: rsync exits 20 on Ctrl+C, and the
-# loop would otherwise take that for a failed pair, go on to the next, and let
-# --prune run at the end.
-#
-# The handler only records the fact, because rsync unwinds safely: with
-# --delete-delay an interrupted run has deleted nothing, and without --partial
-# the partly-written file is removed.
-on_signal() {
-  signal_number=$1
-  interrupted=1
-  # rsync may have left the cursor mid-line.
-  note ""
-  warn "interrupted by SIG$2 -- starting no further pairs"
-}
-trap 'on_signal 2 INT' INT
-trap 'on_signal 15 TERM' TERM
-trap 'on_signal 1 HUP' HUP
-
-# To test the handler, run `set -m` in the test shell and signal the script's
-# own process group: without job control, `&` starts it with SIGINT ignored,
-# which bash cannot trap (docs/rsync-backup.md).
-note() { printf '%s\n' "$*"; }
+err() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+warn() { err "warning: $*"; }
 die() {
-  printf '%s: error: %s\n' "$PROGRAM" "$*" >&2
+  err "$*"
+  echo "Try '$PROG --help' for usage." >&2
   exit 2
+} # usage error
+fail() {
+  err "$*"
+  exit 1
 }
 
-# $(...) drops it, and the backup would be another directory's. readlink adds one.
-refuse_newline() {
-  [[ $(
-    readlink -m -- "$1"
-    printf x
-  ) != *$'\n\nx' ]] || die "a name that ends in a newline is not supported: $1"
-}
+# ---------- options ----------
 
-# Lists are built by repeating the flag and never split: a filename may contain
-# any byte except NUL and '/'. --paths a,b passes one path whose name contains a
-# comma.
-add_path() {
-  local mode=$1 flag=$2 value=$3
-  [ -n "$value" ] || die "$flag was given an empty value"
-  refuse_newline "$value"
-  case "$mode" in
-    base) BASE_PATHS+=("$value") ;;
-    extra) EXTRA_PATHS+=("$value") ;;
-  esac
-}
-
-# A catch-all would empty this pair's backup, because exclusions delete. There
-# is no --include here that could make it the first half of a whitelist.
-add_exclude() {
-  local pattern=$1
-  [ -n "$pattern" ] || die "--exclude was given an empty value"
-  if [[ $pattern =~ ^(\.?/)*\.?$ || $pattern =~ ^(\.?/|\*\*+/)*[*?]*\*[*?]*$ ]]; then
-    die "--exclude '$pattern' matches everything; with deletion enabled that empties the backup for that path"
-  fi
-  # rsync still reads its old prefixes here: `- *` is `*`, and `!` clears the list.
-  if [[ $pattern == [-+]\ * || $pattern == '!' ]]; then
-    die "--exclude '$pattern' is a filter rule to rsync, not a pattern"
-  fi
-  EXCLUDES+=("$pattern")
-}
-
-# `--target --prune` with the target forgotten must not create a directory named
-# --prune. A path that begins with a dash can be passed as --target=-x or as
-# ./-x.
-need_value() {
-  local flag=$1 value=$2
-  if [ -z "$value" ]; then
-    die "$flag requires a value"
-  fi
-  case "$value" in
-    -*) die "$flag was given '$value', which looks like another option. Use ${flag}=$value if it really is a path." ;;
-  esac
+# `-t -n` is a forgotten value, not a directory named "-n"
+need_value() { # need_value OPTION VALUE-OR-EMPTY
+  [[ -n $2 ]] || die "option '$1' requires a value"
+  [[ $2 != -* ]] || die "option '$1' was given '$2', which looks like another option (a value like that goes after the long option and '=')"
 }
 
 parse_args() {
-  while [ $# -gt 0 ]; do
-    case "$1" in
+  while (($# > 0)); do
+    case $1 in
+      -t | --target | --exclude)
+        need_value "$1" "${2-}"
+        set_option "$1" "$2"
+        shift
+        ;;
+      -t=* | --target=* | --exclude=*)
+        [[ -n ${1#*=} ]] || die "option '${1%%=*}' requires a value"
+        set_option "${1%%=*}" "${1#*=}"
+        ;;
+      -d | --defaults) DEFAULTS=1 ;;
+      -n | --dry-run) DRY_RUN=1 ;;
+      -v | --verbose) VERBOSE=1 ;;
+      --exclude-caches) EXCLUDE_CACHES=1 ;;
+      --allow-empty) ALLOW_EMPTY=1 ;;
+      --prune) PRUNE=1 ;;
       -h | --help)
         usage
         exit 0
         ;;
-      -p | --paths)
-        need_value "$1" "${2-}"
-        add_path base --paths "$2"
-        shift 2
-        ;;
-      -p=* | --paths=*)
-        add_path base --paths "${1#*=}"
-        shift
-        ;;
-      -e | --extra-paths)
-        need_value "$1" "${2-}"
-        add_path extra --extra-paths "$2"
-        shift 2
-        ;;
-      -e=* | --extra-paths=*)
-        add_path extra --extra-paths "${1#*=}"
-        shift
-        ;;
-      -t | --target)
-        need_value "$1" "${2-}"
-        target=$2
-        shift 2
-        ;;
-      -t=* | --target=*)
-        target=${1#*=}
-        shift
-        ;;
-      -n | --dry-run)
-        dry_run=1
-        shift
-        ;;
-      -v | --verbose)
-        verbose=1
-        shift
-        ;;
-      # No short form: rsync's own -x is --one-file-system, which this script
-      # never passes.
-      --exclude)
-        need_value "$1" "${2-}"
-        add_exclude "$2"
-        shift 2
-        ;;
-      --exclude=*)
-        add_exclude "${1#*=}"
-        shift
-        ;;
-      --exclude-caches)
-        exclude_caches=1
-        shift
-        ;;
-      --prune)
-        prune=1
-        shift
-        ;;
-      --allow-empty)
-        allow_empty=1
-        shift
-        ;;
       --)
         shift
+        PATHS+=("$@")
         break
         ;;
-      -*)
-        die "unknown option: $1  (try --help)"
-        ;;
-      *)
-        die "unexpected argument: $1  (paths go through --paths)"
-        ;;
+      -*) die "unknown option: $1" ;;
+      *) PATHS+=("$1") ;;
     esac
+    shift
   done
-  [ $# -eq 0 ] || die "unexpected argument after --: $1"
+  [[ -n $TARGET ]] || die "no --target given"
 }
 
-# Checked against the resolved path rather than the string: "$HOME/../$USER" is
-# $HOME however it is spelled.
-check_target_sanity() {
-  local resolved_target=$1 src resolved_src home uid
-  [ "$resolved_target" != "/" ] || die "refusing to back up into /"
-  # A home, or what holds one, where --prune would remove it. The users' too:
-  # under sudo, HOME is root's.
-  local -a homes=("${HOME:-}")
-  while IFS=: read -r _ _ uid _ _ home _ || [ -n "$uid" ]; do
-    [[ $uid =~ ^[1-9][0-9]{0,2}$ ]] || homes+=("$home") # not a system user's
-  done < /etc/passwd
-  for home in "${homes[@]}"; do
-    [ -n "$home" ] || continue
-    home=$(readlink -m -- "$home")
-    case "$home/" in
-      "$resolved_target"/*) die "refusing to back up into a home directory, or one that holds it: $home" ;;
-    esac
-  done
-
-  for src in "${PATHS[@]}"; do
-    resolved_src=$(readlink -m -- "$src")
-    [ "$resolved_src" != "$resolved_target" ] ||
-      die "target is also a source: $src"
-    # A target INSIDE a source would be copied into itself, growing without
-    # bound. A source inside the TARGET is the mirror image: the sync would
-    # delete the source while reading it.
-    case "$resolved_target/" in
-      "$resolved_src"/*) die "target is inside the source $src" ;;
-    esac
-    case "$resolved_src/" in
-      "$resolved_target"/*) die "source $src is inside the target" ;;
-    esac
-  done
-}
-
-# The pair name comes from the resolved path. `--paths .` would otherwise give
-# <target>/., which is <target> itself, and --delete would remove every other
-# pair in it; `..` has the same shape. The cost is that a symlinked source is
-# named after its target.
-#
-# Callers must not write `local base=$(pair_name ...)`: the die below only
-# leaves the command substitution's subshell, and `local` would mask the failed
-# status that makes errexit stop the script.
-pair_name() {
-  local resolved
-  resolved=$(readlink -m -- "$1")
-  [ "$resolved" != "/" ] || die "refusing to back up the whole of / as a single pair: $1"
-  basename -- "$resolved"
-}
-
-# Two sources with the same basename would share one target directory: the
-# second would erase the first's contents and be reported as a success.
-check_basename_collisions() {
-  local -A seen=()
-  local src base
-  for src in "${PATHS[@]}"; do
-    base=$(pair_name "$src")
-    if [ -n "${seen[$base]:-}" ]; then
-      if [ "${seen[$base]}" = "$src" ]; then
-        die "the same source is given twice: $src"
-      fi
-      die "two sources map to <target>/$base: ${seen[$base]} and $src"
-    fi
-    seen[$base]=$src
-  done
-}
-
-# -a on a filesystem without Unix metadata, normal for a USB stick, gives a wall
-# of chown failures and a non-zero exit on a good backup.
-rsync_metadata_flags() {
-  local fstype probe=$1
-  # Walk up to something that exists: --dry-run does not create the target, and
-  # stat -f on a missing path returns nothing, so the dry run would predict -a
-  # for a FAT stick where the real run uses -rt.
-  while [ ! -e "$probe" ] && [ "$probe" != "/" ]; do
-    probe=$(dirname -- "$probe")
-  done
-  fstype=$(stat -f -c %T -- "$probe" 2> /dev/null || printf 'unknown')
-  # cifs/smb is deliberately absent below: mounted with the unix extensions it
-  # carries Unix metadata, and when it cannot, rsync says so loudly.
-  case "$fstype" in
-    msdos | vfat | exfat | ntfs | ntfs3 | fuseblk)
-      # No -l: these filesystems cannot store a symlink. Without it rsync prints
-      # "skipping non-regular file" and exits 0. --modify-window=1 because FAT
-      # "represents times with a 2-second resolution" (rsync(1)): at the default
-      # window of 0 every run would copy everything again.
-      warn "target filesystem is $fstype: no Unix ownership, permissions or"
-      warn "symlinks. Syncing contents and timestamps only; symlinks skipped."
-      printf '%s\n' "-rt --modify-window=1"
-      ;;
-    *)
-      printf '%s\n' "-a"
-      ;;
+set_option() {
+  case $1 in
+    -t | --target) TARGET=$2 ;;
+    --exclude) add_exclude "$2" ;;
   esac
 }
 
-# The classic way an rsync backup destroys data: a source whose filesystem is
-# not mounted is present, readable and empty, and rsync deletes its backup.
-# Refused only when the source has no entries at all and the target has some;
-# --allow-empty overrides.
-#
-# Globbing rather than find, so that a missing binary cannot disable this guard.
-# A subshell, so that `shopt` does not leak to the caller.
-dir_is_empty() (
-  shopt -s nullglob dotglob
-  set -- "$1"/*
-  [ "$#" -eq 0 ]
-)
+# What is excluded is deleted too: a pattern for everything would empty the backup.
+add_exclude() {
+  [[ ! $1 =~ ^(\.?/)*\.?$ && ! $1 =~ ^(\.?/|\*\*+/)*[*?]*\*[*?]*$ ]] || die "--exclude '$1' matches everything, which would empty the backup"
+  # rsync still reads its old prefixes here: `- *` is `*`, and `!` clears the list
+  [[ $1 != [-+]\ * && $1 != '!' ]] || die "--exclude '$1' is a rule to rsync, and not a pattern"
+  EXCLUDES+=("$1")
+}
 
-# One run per target at a time: two rsyncs with --delete on one tree remove what
-# the other is writing. flock is released however the process dies.
-#
-# The target directory itself is the lock: flock takes a read descriptor, even
-# from a user who does not own it, and the kernel resolves two paths to one
-# directory (a bind mount, a second mountpoint) to the same lock. A lock file
-# inside the target would be extraneous on every run and deleted by --prune.
-take_lock() {
-  if ! command -v flock > /dev/null 2>&1; then
-    warn "flock is not available; running unserialised"
+# ---------- paths ----------
+
+# resolve VARIABLE PATH: sets it to the path without links, whatever its name ends in, as far as it exists
+resolve() { IFS= read -rd '' "$1" < <(readlink -mz -- "$2"); }
+
+# base_name VARIABLE PATH: sets it to the last part. In C, for to cut a name where a \ is next to half a UTF-8
+# character, Bash 5.3 can else return other memory
+base_name() {
+  local LC_ALL=C path=$2
+  while [[ $path == */ ]]; do path=${path%/}; done
+  printf -v "$1" %s "${path##*/}"
+}
+
+# within PATH DIR: it is the DIR, or in it
+within() { [[ $1/ == "${2%/}"/* ]]; }
+
+add_path() { # add_path PATH [default]
+  local path=$1 source name
+  [[ -n $path ]] || die "a PATH is empty"
+  resolve source "$path"
+  [[ $source != / ]] || die "refusing to back up the whole of /: '$path'"
+  # As it was given: a link that is gone then still has its backup's name
+  base_name name "$path"
+  [[ $name != @(.|..) ]] || name=${source##*/}
+  if [[ -n ${SOURCES[$name]-} ]]; then
+    [[ ${SOURCES[$name]} == "$source" ]] || die "two paths have the name $(printf %q "$name"): '${GIVEN[$name]}' and '$1'"
     return 0
   fi
-  # The target is absent only under --dry-run, which writes nothing to protect.
-  #
-  # The braces are needed: `exec` with no command applies its redirections to
-  # the shell for good, so without the group 2>/dev/null would silence every
-  # later warn and die.
-  if ! { exec 9< "$1"; } 2> /dev/null; then
-    warn "could not open the target to lock it; running unserialised"
-    return 0
+  NAMES+=("$name")
+  GIVEN[$name]=$1
+  SOURCES[$name]=$source
+  [[ -z ${2-} ]] || OPTIONAL[$name]=1
+}
+
+find_paths() {
+  local path
+  for path in "${PATHS[@]}"; do add_path "$path"; done
+  ((DEFAULTS || ${#PATHS[@]} == 0)) || return 0
+  [[ -n ${HOME-} ]] || die "the default paths are in the home directory, and HOME is not set"
+  for path in "${DEFAULT_PATHS[@]}"; do add_path "$HOME/$path" default; done
+}
+
+find_target() {
+  local given=$TARGET
+  resolve TARGET "$given"
+  case $TARGET/ in
+    // | /run/ | /var/ | /var/lib/ | /bin/* | /boot/* | /dev/* | /efi/* | /etc/* | /gnu/* | /lib/* | /lib32/* | /lib64/* | \
+      /libx32/* | /nix/* | /ostree/* | /proc/* | /sbin/* | /sys/* | /sysroot/* | /usr/*) die "refusing to back up into $TARGET: it is the system's" ;;
+  esac
+  [[ -e $TARGET ]] || fail "no such directory: '$given'. Is its disk mounted? If it is, create it"
+  [[ -d $TARGET ]] || die "not a directory: '$given'"
+  # Before it is known what is mounted, as this can mount it
+  { exec 9< "$TARGET"; } 2> /dev/null || fail "cannot read the target: $(printf %q "$TARGET")"
+}
+
+# ---------- what is mounted, and where ----------
+
+read_mounts() {
+  local lines line fields id parent i
+  PARENTS=() MOUNTS=() FILE_SYSTEMS=() FS_ROOTS=() TYPES=() DEVICES=() ON=()
+  # Read at once, as it can change
+  mapfile -t lines < /proc/self/mountinfo
+  for line in "${lines[@]}"; do
+    read -ra fields <<< "$line"
+    for ((i = 6; i < ${#fields[@]}; i++)); do [[ ${fields[i]} != - ]] || break; done
+    id=${fields[0]}
+    # See proc_pid_mountinfo(5). A blank in a name is \040, and %b takes three digits after a \0
+    PARENTS[id]=${fields[1]} FILE_SYSTEMS[id]=${fields[2]} TYPES[id]=${fields[i + 1]}
+    printf -v "FS_ROOTS[$id]" %b "${fields[3]//\\0/\\00}"
+    printf -v "MOUNTS[$id]" %b "${fields[4]//\\0/\\00}"
+    printf -v "DEVICES[$id]" %b "${fields[i + 2]//\\0/\\00}"
+  done
+  ((${#MOUNTS[@]})) || fail "cannot list what is mounted"
+  for id in "${!MOUNTS[@]}"; do
+    parent=${PARENTS[id]}
+    # The first one's is not listed
+    [[ -n ${MOUNTS[parent]-} && $parent != "$id" ]] || parent=""
+    ON["$parent ${MOUNTS[id]}"]=$id
+  done
+}
+
+find_absent() {
+  local mount
+  # It fails too if fstab is empty, or there is none
+  while IFS= read -r mount; do
+    printf -v mount %b "$mount"
+    [[ $mount == /* ]] || continue # swap has none
+    resolve mount "$mount"
+    [[ $mount == / ]] || is_mounted "$mount" || ABSENT+=("$mount") # in a chroot, / can be no mount
+  done < <(findmnt --fstab -rno TARGET)
+}
+
+# locate PATH: sets AT to the ID of the mount that it is on, and PLACE to its file system and the path there.
+# Two paths to one directory have the same PLACE.
+locate() {
+  local rest=${1#/} dir="" id LC_ALL=C # see base_name
+  AT="" PLACE=$1
+  # As the kernel does, one name after the other: what is mounted on a directory covers what is in it
+  while true; do
+    while id=${ON["$AT ${dir:-/}"]-} && [[ -n $id ]]; do AT=$id; done
+    [[ -n $rest ]] || break
+    dir+=/${rest%%/*}
+    [[ $rest == */* ]] && rest=${rest#*/} || rest=""
+  done
+  # In a chroot, / can be no mount
+  [[ -z $AT ]] || PLACE=${FILE_SYSTEMS[AT]}${FS_ROOTS[AT]%/}${1#"${MOUNTS[AT]%/}"}
+}
+
+is_mounted() { # is_mounted PATH: something is mounted there
+  local mount
+  for mount in "${MOUNTS[@]}"; do
+    if [[ $mount == "$1" ]]; then return 0; fi
+  done
+  return 1
+}
+
+# look_in DIR: sets ROOTS to the places of the DIR, and of what is mounted in it
+look_in() {
+  local mount
+  locate "$1"
+  ROOTS=("$PLACE")
+  for mount in "${MOUNTS[@]}"; do
+    if within "$mount" "$1"; then locate "$mount" && ROOTS+=("$PLACE"); fi
+  done
+}
+
+# found PATH: it is in one of the ROOTS
+found() {
+  local root
+  locate "$1"
+  for root in "${ROOTS[@]}"; do
+    if within "$PLACE" "$root"; then return 0; fi
+  done
+  return 1
+}
+
+# mounted_in DIR: something is mounted below it
+mounted_in() {
+  local mount
+  for mount in "${MOUNTS[@]}"; do
+    if [[ $mount != "$1" ]] && within "$mount" "$1"; then return 0; fi
+  done
+  return 1
+}
+
+# Sets HOMES: the caller's, that of who ran sudo, which a directory service may not list, and all those
+# that are no system user's.
+find_homes() {
+  local uid="" home homes=()
+  [[ -z ${HOME-} ]] || homes+=("$HOME")
+  # It ends with an "ok" if that did not fail. Its status could be had with `wait "$!"`, but Bash 5.3 at
+  # times knows no such process, if that one was fast
+  while IFS=: read -r _ _ uid _ _ home _ && [[ $uid != ok ]]; do
+    [[ -z $home || $uid =~ ^[1-9][0-9]{0,2}$ ]] || homes+=("$home")
+  done < <({ [[ -z ${SUDO_USER-} ]] || getent passwd "$SUDO_USER" || true; } && getent passwd && echo ::ok)
+  [[ $uid == ok ]] || fail "cannot list the home directories"
+  ((${#homes[@]})) || return 0
+  mapfile -d '' HOMES < <(printf '%s\0' "${homes[@]}" | xargs -0 readlink -mz --)
+  ((${#HOMES[@]} == ${#homes[@]})) || fail "cannot resolve the home directories"
+}
+
+# What would delete what is not a backup, or copy a directory into itself.
+check_places() {
+  local home name other ROOTS
+  look_in "$TARGET"
+  for home in "${HOMES[@]}"; do
+    ! found "$home" || die "refusing to back up into a home directory, or what holds one: $(printf %q "$home")"
+  done
+  for name in "${NAMES[@]}"; do
+    ! found "${SOURCES[$name]}" || die "'${GIVEN[$name]}' is in the target"
+  done
+  # A DIR/NAME can be a mount
+  for name in "${NAMES[@]}"; do
+    look_in "${SOURCES[$name]}"
+    ! found "$TARGET" || die "the target is in '${GIVEN[$name]}'"
+    for other in "${NAMES[@]}"; do
+      ! found "$TARGET/$other" || die "$(printf %q "$TARGET/$other") is in '${GIVEN[$name]}'"
+    done
+    look_in "$TARGET/$name"
+    for other in "${NAMES[@]}"; do
+      [[ $other == "$name" ]] || ! found "$TARGET/$other" || die "$(printf %q "$TARGET/$other") is in $(printf %q "$TARGET/$name")"
+    done
+  done
+}
+
+# ---------- what runs ----------
+
+# One run for a target at a time: what one copies, another could delete. Its directory is the lock, as a
+# file in it would be in the way of --prune. What runs inherits it, and so holds it if this is killed.
+lock() {
+  local status=0
+  flock -n 9 || status=$?
+  case $status in
+    0) ;;
+    1) fail "another $PROG is writing to this target" ;;
+    *) warn "this target cannot be locked: let no other $PROG write to it meanwhile" ;;
+  esac
+}
+
+patterns() { ((${#PATTERNS[@]} == 0)) || printf '%s\0' "${PATTERNS[@]}"; }
+
+# run COMMAND...: PATTERNS is its input. A signal is passed on, and ends this once the command has ended: on
+# its own, Bash would end at once, or not before the command is done.
+run() {
+  local signal status
+  PID=""
+  for signal in HUP INT TERM; do
+    # shellcheck disable=SC2064  # $signal is this one's now
+    trap "SIGNAL=$signal; stop" "$signal"
+  done
+  "$@" < <(patterns) &
+  PID=$!
+  [[ -z $SIGNAL ]] || stop # it came before the PID was known
+  while true; do
+    status=0
+    wait "$PID" || status=$?
+    kill -0 "$PID" 2> /dev/null || break # else a signal ended the wait
+  done
+  trap - HUP INT TERM
+  [[ -z $SIGNAL ]] || interrupted
+  return "$status"
+}
+
+stop() { [[ -z $PID ]] || kill "$PID" 2> /dev/null || true; }
+
+# The signal again, so that the caller sees what ended the script
+interrupted() {
+  err "interrupted: $DONE of ${#NAMES[@]} backed up"
+  kill -s "$SIGNAL" "$$"
+  exit $((128 + $(kill -l "$SIGNAL"))) # the first process of a container does not die of it
+}
+
+# ---------- the backup ----------
+
+# refuse NAME WHY
+refuse() {
+  err "'${GIVEN[$1]}': $2"
+  FAILED=$((FAILED + 1))
+}
+
+# is_empty DIR: one that cannot be read is not known to be
+is_empty() {
+  local entries=("$1"/*)
+  [[ -r $1 ]] && ((${#entries[@]} == 0))
+}
+
+# note_mounts: sets MOUNTED. What autofs mounts can go and come again, and is left out
+note_mounts() {
+  local mount AT PLACE
+  for mount in "${MOUNTS[@]}"; do
+    locate "$mount"
+    [[ ${TYPES[AT]-} == autofs ]] || MOUNTED[$mount]=$PLACE
+  done
+}
+
+# same_target: ends the script if its path no longer leads to the directory that was opened at the start
+same_target() { [[ $TARGET -ef /proc/self/fd/9 ]] || fail "the target was unmounted or moved meanwhile: $(printf %q "$TARGET")"; }
+
+# still_mounted NAME [OUTCOME]: refuses it if what was mounted in the PATH, or holds it, is not what is there now; or if
+# something is mounted in its backup, as rsync would delete what is on it
+still_mounted() {
+  local mount source=${SOURCES[$1]} dest=$TARGET/$1 AT PLACE
+  same_target
+  read_mounts
+  for mount in "${!MOUNTED[@]}"; do
+    if within "$mount" "$source" || within "$source" "$mount"; then
+      locate "$mount"
+      [[ $PLACE == "${MOUNTED[$mount]}" || ${TYPES[AT]-} == autofs ]] ||
+        {
+          refuse "$1" "$(printf %q "$mount") was unmounted meanwhile, and ${2-nothing is deleted}"; return 1
+        }
+    fi
+  done
+  ! mounted_in "$dest" || {
+    refuse "$1" "something is mounted in $(printf %q "$dest"), and ${2-nothing is deleted}"; return 1
+  }
+}
+
+# can_mirror NAME: refuses what would delete a backup, or something else
+can_mirror() {
+  local name=$1 source=${SOURCES[$1]} dest=$TARGET/$1 other mount
+  still_mounted "$name" || return
+  if [[ ! -e $source ]]; then
+    if [[ -n ${OPTIONAL[$name]-} ]]; then
+      warn "no such file or directory, skipped: '${GIVEN[$name]}'"
+      SKIPPED=$((SKIPPED + 1))
+    else
+      refuse "$name" "no such file or directory"
+    fi
+    return 1
   fi
-  if ! flock -n 9; then
-    die "another rsync-backup is already running against this target"
+  # rsync follows it, and would delete where it leads
+  [[ ! -L $dest ]] || {
+    refuse "$name" "$(printf %q "$dest") is a link"; return 1
+  }
+  # `music` and `Music`, if the target ignores case. Also if one is missing now
+  for other in "${NAMES[@]}"; do
+    [[ $other == "$name" || -L $TARGET/$other || ! $dest -ef $TARGET/$other ]] ||
+      {
+        refuse "$name" "in the target, $(printf '%q is %q' "$name" "$other"): it ignores case, or has the two as hard links"; return 1
+      }
+  done
+  if [[ -d $source ]]; then
+    [[ ! -e $dest || -d $dest ]] || {
+      refuse "$name" "$(printf %q "$dest") is not a directory"; return 1
+    }
+  else
+    [[ ! -d $dest ]] || {
+      refuse "$name" "$(printf %q "$dest") is a directory"; return 1
+    }
+  fi
+  for mount in "${ABSENT[@]}"; do
+    ! within "$dest" "$mount" || {
+      refuse "$name" "$(printf %q "$mount") is not mounted"; return 1
+    }
+    ((ALLOW_EMPTY)) || ! loses "$source" "$dest" "$mount" ||
+      {
+        refuse "$name" "$(printf %q "$mount") is not mounted, but is in the backup. If it is to be deleted there: --allow-empty"; return 1
+      }
+  done
+  if ((ALLOW_EMPTY == 0)) && [[ -d $source && -d $dest ]] && is_empty "$source" && ! is_empty "$dest"; then
+    refuse "$name" "it is empty, and its backup is not. Is its disk mounted? If it is to be empty: --allow-empty"
+    return 1
   fi
 }
 
-# The Cache Directory Tagging Specification: a directory is a cache if it holds
-# a file named CACHEDIR.TAG whose first 43 bytes are the signature below. Why
-# neither directory names nor .gitignore are consulted is in docs/rsync-backup.md, under
-# --exclude-caches.
-readonly CACHEDIR_SIGNATURE='Signature: 8a477f597d28d172789f06886806bc55'
+# loses SOURCE DEST MOUNT: what is missing at the MOUNT would be deleted from the DEST
+loses() {
+  local dir=$2
+  if ! within "$1" "$3"; then
+    within "$3" "$1" || return
+    dir=$2${3#"$1"}
+  fi
+  [[ -d $dir ]] && ! is_empty "$dir"
+}
 
-# Emits NUL-separated --exclude arguments, anchored with a leading slash so that
-# they are relative to this pair's transfer root.
-cache_excludes() {
-  local root tag dir rel
-  # Resolved first: a trailing slash in the source would cost the pattern its
-  # leading slash, and rsync would then match it at any depth and skip every
-  # same-named directory in the tree.
-  root=$(readlink -m -- "$1")
-  while IFS= read -r -d '' tag; do
-    [ "$(head -c 43 -- "$tag" 2> /dev/null)" = "$CACHEDIR_SIGNATURE" ] || continue
-    dir=${tag%/CACHEDIR.TAG}
-    rel=${dir#"$root"}
-    if [ -z "$rel" ]; then
-      warn "$(basename -- "$root"): the source itself is tagged as a cache; skipping nothing"
+# add_pattern PATH: one in the directory that is copied, which starts with a /
+add_pattern() {
+  local LC_ALL=C # see base_name
+  # To rsync, \ is one only if there is a wildcard
+  if [[ $1 == *[*?[]* ]]; then PATTERNS+=("${1//[\\*?[]/\\&}"); else PATTERNS+=("$1"); fi
+}
+
+# find_caches DIR: adds those in it to PATTERNS
+find_caches() {
+  local tag text cache LC_ALL=C # see base_name
+  # What cannot be read, rsync says
+  while IFS= read -rd '' tag; do
+    text=""
+    { IFS= read -rd '' -n 43 text < "$tag"; } 2> /dev/null || true
+    [[ $text == "$SIGNATURE" ]] || continue
+    cache=${tag%CACHEDIR.TAG}
+    cache=${cache#"$1"}
+    if [[ $cache == / ]]; then
+      warn "it is tagged as a cache itself, and backed up: '$1'"
       continue
     fi
-    # The path is a pattern to rsync, and with --delete-excluded a `[1]` in it
-    # would delete the backup of another directory. rsync(1): a backslash
-    # escapes only in a pattern that has a wildcard, and is literal otherwise.
-    case $rel in
-      *[*?[]*)
-        rel=${rel//\\/\\\\}
-        rel=${rel//\*/\\*}
-        rel=${rel//\?/\\?}
-        rel=${rel//\[/\\[}
-        ;;
-    esac
-    printf -- '--exclude=%s/\0' "$rel"
-  done < <(find "$root" -type f -name CACHEDIR.TAG -print0 2> /dev/null)
+    add_pattern "$cache"
+  done < <(find "$1" -type f -name CACHEDIR.TAG -print0 2> /dev/null)
+}
+
+# find_replaced SOURCE DEST: adds to PATTERNS the directories of the DEST that are something else in the SOURCE
+find_replaced() {
+  local dir
+  [[ -d $2 ]] || return 0
+  while IFS= read -rd '' dir; do
+    [[ ! -L $1/$dir && (-d $1/$dir || ! -e $1/$dir) ]] || add_pattern "/$dir"
+  done < <(find "$2" -mindepth 1 -type d -printf '%P\0' 2> /dev/null)
+}
+
+# has_nanoseconds DEST: the files in it do. NTFS has 100 of them as its unit, and others have whole seconds:
+# there, no time would be the same as in the source
+has_nanoseconds() {
+  local time
+  # Ten digits after the dot, of which the last one is a 0
+  while read -r time; do
+    if [[ $time != *000 ]]; then return 0; fi
+  done < <(find "$1" -type f -printf '%T@\n' 2> /dev/null)
+  return 1
+}
+
+# options_for DEST: sets OPTIONS, by what its file system can hold
+options_for() {
+  local type="" AT PLACE
+  locate "$1"
+  [[ -z $AT ]] || type=${TYPES[AT]}
+  # which NTFS is too
+  [[ $type != fuseblk ]] || type=$(lsblk -dno FSTYPE -- "${DEVICES[AT]}" 2> /dev/null) || type=""
+  case $type in
+    # Its times are of two seconds
+    vfat | msdos | exfat) OPTIONS=(-rt --modify-window=1) ;;
+    *) OPTIONS=(-aHS) ;;
+  esac
+  # By default rsync compares whole seconds, and a change in the same one is missed
+  ! has_nanoseconds "$1" || OPTIONS+=(--modify-window=-1)
+  OPTIONS+=(--info=del)
+}
+
+# unescape VARIABLE: it has a name as rsync prints it, with \#012 for a newline, in a locale without UTF-8 so for
+# other bytes too, and a / after that of a directory
+unescape() {
+  local LC_ALL=C # see base_name
+  local -n escaped=$1
+  local rest=$escaped name="" head byte
+  while [[ $rest == *'\#'[0-7][0-7][0-7]* ]]; do
+    head=${rest%%'\#'[0-7][0-7][0-7]*}
+    rest=${rest#"$head"'\#'}
+    printf -v byte %b "\\0${rest:0:3}"
+    name+=$head$byte
+    rest=${rest:3}
+  done
+  name+=$rest
+  escaped=${name%/}
+}
+
+# no_twins NAME SOURCE DEST RSYNC...: refuses two names of the SOURCE that are one in the DEST, as it ignores
+# case, or a dot at the end
+no_twins() {
+  local name=$1 source=$2 dest=$3 files odd=() id file other i j
+  local -A there=() ids=() same=()
+  shift 3
+  # What rsync would copy to where there is nothing
+  mapfile -t files < <({ patterns | "$@" --dry-run --8-bit-output --out-format=%n -- "$source" /proc/none/ 2> /dev/null ||
+    (($? == 24)); } && echo /ok)
+  ((${#files[@]})) && [[ ${files[-1]} == /ok ]] || {
+    refuse "$name" "what was copied cannot be listed, and nothing is deleted"; return 1
+  }
+  unset "files[-1]"
+  for i in "${!files[@]}"; do
+    [[ ${files[i]} != @(*/|*'\#'*) ]] || unescape "files[i]"
+  done
+  # Names that the target lists are not one, though hard links have one inode. So at most one of two is listed
+  while IFS= read -rd '' file; do there[$file]=1; done < <(find "$dest" -mindepth 1 -printf '%P\0' 2> /dev/null)
+  for i in "${!files[@]}"; do [[ ${files[i]} == . || -n ${there[${files[i]}]-} ]] || odd+=("$i"); done
+  ((${#odd[@]})) || return 0
+  while IFS= read -rd '' id && IFS= read -rd '' file; do ids[$file]=$id; done < <(
+    cd "$dest" && printf '%s\0' "${files[@]}" | xargs -0 stat --printf '%d:%i\0%n\0' -- 2> /dev/null
+  )
+  for i in "${!files[@]}"; do
+    id=${ids[${files[i]}]-}
+    [[ -z $id ]] || same[$id]+=" $i"
+  done
+  for i in "${odd[@]}"; do
+    file=${files[i]} id=${ids[${files[i]}]-}
+    [[ -n $id ]] || continue
+    for j in ${same[$id]}; do
+      other=${files[j]}
+      # -ef follows links, and one to the other is not the same
+      [[ $i != "$j" && (-L $source$file || -L $source$other || ! $source$file -ef $source$other) ]] || continue
+      refuse "$name" "in the target, $(printf '%q is %q' "$file" "$other"), and one of them is lost. Nothing is deleted"
+      return 1
+    done
+  done
+}
+
+# writable PATH: makes the directories in it so, and the PATH if it is one: in others, nothing can be deleted
+writable() {
+  # At once, if find could not go on in it else
+  find "$1" -xdev -type d \( ! -perm -u=rx -exec chmod u+rwx -- {} \; -o ! -perm -u=w -exec chmod u+w -- {} + \) 2> /dev/null || true
+}
+
+# mirror NAME: makes its backup the same. What is to be deleted may be all that there is of what could not
+# be copied, as when a file was moved. So that is left to a second run, if the first one copied all. And as
+# that one copies too, what replaces a directory, it only moves what it deletes, until it has ended.
+mirror() {
+  local source=${SOURCES[$1]} dest=$TARGET/$1 pattern caches trash kept status=0
+  # During, and not after: if the target ignores case, what was `a` and is `A` now is found there, is not
+  # copied, and then deleted as `a`. So it is copied again
+  local delete=(--delete-during) rsync=() say=()
+  local failed="not all was copied, and nothing deleted"
+  local OPTIONS
+  options_for "$dest"
+  PATTERNS=()
+  if [[ -d $source ]]; then
+    ((EXCLUDE_CACHES == 0)) || find_caches "$source"
+    for pattern in "${EXCLUDES[@]}"; do OPTIONS+=("--exclude=$pattern"); done
+    # Else what is left out now would stay in the backup, and not be seen
+    ((${#EXCLUDES[@]} + EXCLUDE_CACHES == 0)) || delete+=(--delete-excluded)
+    source+=/ dest+=/
+  fi
+  caches=${#PATTERNS[@]}
+  # Without HOME, as ~/.popt can add options
+  rsync=(env -u HOME rsync "${OPTIONS[@]}" --from0 --exclude-from=-)
+  if ((DRY_RUN)); then
+    run "${rsync[@]}" "${delete[@]}" --dry-run --itemize-changes -- "$source" "$dest" || status=$?
+  else
+    ((VERBOSE == 0)) || say=(--verbose --human-readable)
+    # To replace a directory is to delete it
+    [[ ! -d $source ]] || find_replaced "$source" "$dest"
+    run "${rsync[@]}" "${say[@]}" -- "$source" "$dest" || status=$?
+    if [[ $status == @(0|24) && -d $source ]]; then
+      PATTERNS=("${PATTERNS[@]:0:caches}")
+      no_twins "$1" "$source" "$dest" "${rsync[@]}" || return 0
+      still_mounted "$1" || return 0
+      writable "$dest" # the run sets the modes again
+      # In the backup, so that it is on the same disk. If it stays, it is deleted by the next run
+      trash=.rsync-backup.$EPOCHSECONDS.$$
+      # Else rsync sets the modes before it is done, and that of a directory in the trash too
+      delete+=(--no-inc-recursive --backup "--backup-dir=$trash" "--filter=protect /$trash/")
+      kept="what was deleted is in $(printf %q "$dest$trash")"
+      status=0 failed="not all was copied"
+      run "${rsync[@]}" "${say[@]}" "${delete[@]}" -- "$source" "$dest" || status=$?
+      if [[ $status != @(0|24) ]]; then
+        [[ ! -d $dest$trash ]] || failed+=", and $kept"
+      elif [[ -d $dest$trash ]]; then
+        still_mounted "$1" "$kept" || return 0
+        PATTERNS=() failed="not all was deleted: $(printf %q "$dest$trash")"
+        # If the source cannot be written, neither can its backup now
+        chmod u+rwx -- "$dest" 2> /dev/null || true
+        writable "$dest$trash"
+        run rm -rf --one-file-system -- "$dest$trash" || status=1
+        chmod --reference="$source" -- "$dest" 2> /dev/null || true
+        touch -r "$source" -- "$dest" || true
+      fi
+    fi
+  fi
+  case $status in
+    0) ;;
+    24) warn "some files went while they were copied: '${GIVEN[$1]}'" ;;
+    # of a signal that rsync alone got
+    20) SIGNAL=INT && interrupted ;;
+    *)
+      refuse "$1" "$failed (status $status)"
+      return
+      ;;
+  esac
+  DONE=$((DONE + 1))
+}
+
+back_up() {
+  local name doing="backing up"
+  ((DRY_RUN == 0)) || doing="would back up"
+  for name in "${NAMES[@]}"; do
+    can_mirror "$name" || continue
+    printf '%s  %q  ->  %q\n' "$doing" "${GIVEN[$name]}" "$TARGET/$name"
+    mirror "$name"
+  done
+}
+
+# What is in the target and is no backup of a PATH.
+find_extra() {
+  local entry name
+  for entry in "$TARGET"/*; do
+    [[ ${entry##*/} != lost+found ]] || continue # the file system's
+    for name in "${NAMES[@]}"; do
+      # -ef: if the target ignores case, `Music` is the backup of `music`
+      [[ $entry != "$TARGET/$name" && (-L $entry || ! $entry -ef $TARGET/$name) ]] || continue 2
+    done
+    EXTRA+=("$entry")
+  done
+}
+
+prune() {
+  local entry EXTRA=()
+  same_target
+  find_extra
+  ((${#EXTRA[@]})) || return 0
+  if ((PRUNE && (FAILED || DONE == 0))); then
+    warn "nothing is pruned, as not all was backed up"
+    PRUNE=0
+  fi
+  PATTERNS=()
+  read_mounts
+  for entry in "${EXTRA[@]}"; do
+    if ((PRUNE == 0)); then
+      printf 'not of a PATH, kept  %q\n' "$entry"
+    elif is_mounted "$entry" || mounted_in "$entry"; then
+      err "not removed: $(printf %q "$entry"): something is mounted in it"
+      FAILED=$((FAILED + 1))
+    elif ((DRY_RUN)); then
+      printf 'would remove  %q\n' "$entry"
+    elif writable "$entry" && run rm -rf --one-file-system --preserve-root=all -- "$entry"; then
+      printf 'removed  %q\n' "$entry"
+    else
+      err "could not remove $(printf %q "$entry")"
+      FAILED=$((FAILED + 1))
+    fi
+  done
 }
 
 main() {
+  local mount what="backed up"
   parse_args "$@"
-
-  # After parse_args, so that --help works on a machine without rsync. Only
-  # rsync is fatal: take_lock degrades with a warning when flock is missing,
-  # and `find` is not needed here (see dir_is_empty).
-  command -v rsync > /dev/null 2>&1 || die "required command not found: rsync"
-  # Here rather than beside its use: whatever can reject the invocation must do
-  # so before the target is created, as exit 2 promises.
-  if [ "$exclude_caches" -eq 1 ] && ! command -v find > /dev/null 2>&1; then
-    die "--exclude-caches needs find, which is not on PATH"
-  fi
-
-  [ -n "$target" ] || die "--target is required  (try --help)"
-
-  # --paths replaces the defaults; --extra-paths adds to whatever remains.
-  if [ "${#BASE_PATHS[@]}" -gt 0 ]; then
-    PATHS=("${BASE_PATHS[@]}")
-  else
-    [ -n "${HOME:-}" ] ||
-      die "the default paths are relative to \$HOME and HOME is not set; pass --paths"
-    PATHS=("${DEFAULT_PATHS[@]}")
-  fi
-  [ "${#EXTRA_PATHS[@]}" -eq 0 ] || PATHS+=("${EXTRA_PATHS[@]}")
-
-  check_basename_collisions
-
-  # Resolve before creating, so the refusals below see the real destination
-  # even when it does not exist yet. readlink -m does not require existence.
-  local resolved_target
-  refuse_newline "$target"
-  resolved_target=$(readlink -m -- "$target")
-  check_target_sanity "$resolved_target"
-
-  if [ ! -d "$resolved_target" ]; then
-    if [ "$dry_run" -eq 1 ]; then
-      note "would create target directory: $resolved_target"
-    else
-      mkdir -p -- "$resolved_target" ||
-        die "could not create target directory: $resolved_target"
-      note "created target directory: $resolved_target"
-    fi
-  fi
-
-  take_lock "$resolved_target"
-
-  local metadata_flag
-  metadata_flag=$(rsync_metadata_flags "$resolved_target")
-
-  # --delete-delay computes the deletions during the transfer and applies them
-  # after it completes, so an interrupted run deletes nothing.
-  #
-  # No -x/--one-file-system: a btrfs host can have subvolumes inside the
-  # home directory, each with its own st_dev, and -x would silently skip them.
-  #
-  # metadata_flag may carry two words (-rt --modify-window=1).
-  # shellcheck disable=SC2206  # word-splitting $metadata_flag is the point
-  local -a rsync_flags=($metadata_flag -H --delete-delay)
-  if [ "$dry_run" -eq 1 ]; then
-    rsync_flags+=(--dry-run --itemize-changes)
-  fi
-  # --human-readable only formats the numbers that -v and --stats print.
-  if [ "$verbose" -eq 1 ]; then
-    rsync_flags+=(--verbose --human-readable)
-  fi
-  # A pattern acts on a pair's contents, not on the pair. A file source is the
-  # exception: excluding it by name transfers nothing, and its old copy in the
-  # target stays, since no directory is synchronised (docs/rsync-backup.md).
-  local pattern
-  for pattern in ${EXCLUDES[@]+"${EXCLUDES[@]}"}; do
-    rsync_flags+=("--exclude=$pattern")
+  find_paths
+  find_target
+  find_homes
+  cd / # find fails if it cannot return to where it was started
+  read_mounts
+  note_mounts
+  find_absent
+  check_places
+  for mount in "${ABSENT[@]}"; do
+    ! within "$TARGET" "$mount" || fail "$(printf %q "$mount") is not mounted"
   done
-
-  # An exclusion has to hold for the target too: by default rsync protects
-  # excluded files from deletion, and a copy made by an earlier run would stay,
-  # unseen, inside the pair. --info=DEL because rsync otherwise mentions
-  # deletions only under -v.
-  #
-  # --ignore-errors is deliberately absent: without it rsync skips deletion when
-  # the sender could not read part of the tree ("IO error encountered --
-  # skipping file deletion").
-  if [ "${#EXCLUDES[@]}" -gt 0 ] || [ "$exclude_caches" -eq 1 ]; then
-    rsync_flags+=(--delete-excluded --info=DEL)
-  fi
-
-  # Expected names come from the configured list, not from what synced:
-  # otherwise --prune would delete the backup of a source that is temporarily
-  # absent, precisely when the original is unreachable.
-  local src base dest rc from other
-  local synced=0
-
-  local -a expected=()
-  for src in "${PATHS[@]}"; do expected+=("$(pair_name "$src")"); done
-
-  for src in "${PATHS[@]}"; do
-    if [ "$interrupted" -eq 1 ]; then
-      break
-    fi
-    if [ ! -e "$src" ]; then
-      warn "skipping, does not exist: $src"
-      continue
-    fi
-    base=$(pair_name "$src")
-    dest="$resolved_target/$base"
-    # Resolved: rsync would copy a link to a file as a link, and take a relative
-    # path with a colon for another machine.
-    from=$(readlink -m -- "$src")
-
-    # rsync follows it, and would delete where it leads, outside the target.
-    if [ -L "$dest" ]; then
-      warn "$base: the target entry is a symlink; refusing to write through it."
-      worst=1
-      continue
-    fi
-
-    # A target that ignores case has one entry for `music` and `Music`. Also when
-    # the other is missing now: this would overwrite its backup.
-    for other in "${expected[@]}"; do
-      if [ "$other" != "$base" ] && [ ! -L "$resolved_target/$other" ] && [ "$dest" -ef "$resolved_target/$other" ]; then
-        warn "$base: the target has one entry for this name and $other; refusing."
-        warn "$base: it ignores case, or the two are hard links of one file."
-        worst=1
-        continue 2
-      fi
-    done
-
-    if [ -d "$src" ] && [ "$allow_empty" -eq 0 ] &&
-      dir_is_empty "$src" && [ -d "$dest" ] && ! dir_is_empty "$dest"; then
-      warn "$base: source is EMPTY but its backup is not -- refusing."
-      warn "$base: this is what an unmounted source looks like. If the"
-      warn "$base: directory really was emptied, pass --allow-empty."
-      worst=1
-      continue
-    fi
-
-    # rsync would put the file inside the directory and exit 0. The reverse
-    # (directory source, file destination) fails loudly inside rsync.
-    if [ ! -d "$src" ] && [ -d "$dest" ]; then
-      warn "$base: source is a file but the target entry is a directory;"
-      warn "$base: refusing, since rsync would nest the file inside it."
-      worst=1
-      continue
-    fi
-
-    # Per pair: the exclusions are anchored to its transfer root.
-    local -a pair_flags=()
-    if [ "$exclude_caches" -eq 1 ] && [ -d "$src" ]; then
-      mapfile -t -d '' pair_flags < <(cache_excludes "$src")
-      if [ "${#pair_flags[@]}" -gt 0 ]; then
-        note "      ${#pair_flags[@]} tagged cache director$([ "${#pair_flags[@]}" -eq 1 ] && printf 'y' || printf 'ies') excluded"
-      fi
-    fi
-
-    rc=0
-    if [ -d "$src" ]; then
-      # Trailing slashes on both sides: contents of src become contents of dest.
-      # Without the source slash rsync would create dest/base.
-      note "sync  $src/  ->  $dest/"
-      rsync "${rsync_flags[@]}" ${pair_flags[@]+"${pair_flags[@]}"} -- "$from/" "$dest/" || rc=$?
-    else
-      # --delete has nothing to act on for a single file.
-      note "copy  $src  ->  $dest"
-      rsync "${rsync_flags[@]}" -- "$from" "$dest" || rc=$?
-    fi
-
-    # Pairs transferred, not pairs reached: a run in which every pair was
-    # refused must not prune. Exit 24 counts: files vanished mid-copy, the rest
-    # transferred.
-    case "$rc" in
-      0 | 24) synced=$((synced + 1)) ;;
-    esac
-
-    case "$rc" in
-      0) ;;
-      20)
-        # rsync(1) exit 20: "Received SIGUSR1 or SIGINT". Recorded here as well
-        # as in the trap because `kill -INT` aimed at rsync alone reaches only
-        # rsync.
-        interrupted=1
-        [ "$signal_number" -ne 0 ] || signal_number=2
-        ;;
-      24)
-        # rsync(1) exit 24: "Partial transfer due to vanished source files".
-        # Normal in a live home directory.
-        warn "$base: some files vanished while copying (rsync 24)"
-        ;;
-      *)
-        warn "$base: rsync failed with exit $rc"
-        worst=1
-        ;;
-    esac
-  done
-
-  # An interrupted run has not judged the sources it did not reach, and a run
-  # that synced nothing is what a wrong $HOME or an unmounted home looks like.
-  # Neither can say what in the target is extraneous.
-  if [ "$prune" -eq 1 ] && [ "$interrupted" -eq 1 ]; then
-    warn "not pruning: the run was interrupted before it finished"
-    prune=0
-  fi
-  if [ "$prune" -eq 1 ] && [ "$synced" -eq 0 ]; then
-    warn "not pruning: no source was found, so the target cannot be judged"
-    prune=0
-  fi
-  report_extraneous "$resolved_target" "${expected[@]+"${expected[@]}"}"
-
-  if [ "$interrupted" -eq 1 ]; then
-    note "interrupted -- $synced of ${#PATHS[@]} pairs completed"
-    # 128+n is what a shell reports for a process killed by signal n.
-    return $((128 + signal_number))
-  fi
-  if [ "$worst" -ne 0 ]; then
-    note "finished WITH ERRORS"
-  else
-    note "finished"
-  fi
-  return "$worst"
-}
-
-# Entries in the target with no corresponding source. Reported always, removed
-# only under --prune (see the note at the top of this file).
-report_extraneous() {
-  local dir=$1
-  shift
-  local -a sources=("${@}")
-  local -a extra=()
-  local entry base match src
-
-  shopt -s nullglob dotglob
-  for entry in "$dir"/*; do
-    base=$(basename -- "$entry")
-    match=0
-    for src in ${sources[@]+"${sources[@]}"}; do
-      # -ef: on a target that ignores case, `Music` is the backup of `music`.
-      { [ "$src" = "$base" ] || [ "$dir/$src" -ef "$entry" ]; } && {
-        match=1
-        break
-      }
-    done
-    [ "$match" -eq 0 ] && extra+=("$base")
-  done
-  shopt -u nullglob dotglob
-
-  [ "${#extra[@]}" -gt 0 ] || return 0
-
-  if [ "$prune" -eq 0 ]; then
-    note ""
-    note "in the target but matching no source (kept; --prune removes them):"
-    printf '  %s\n' "${extra[@]}"
-    return 0
-  fi
-
-  note ""
-  for base in "${extra[@]}"; do
-    # A signal has to stop this loop too. The rm in flight cannot be recalled,
-    # but no further one is started.
-    if [ "$interrupted" -eq 1 ]; then
-      warn "interrupted -- leaving the remaining extraneous entries alone"
-      break
-    fi
-    if [ "$dry_run" -eq 1 ]; then
-      note "would prune  $dir/$base"
-    else
-      note "prune  $dir/$base"
-      rm -rf -- "${dir:?}/$base" || {
-        warn "could not remove $dir/$base"
-        worst=1
-      }
-    fi
-  done
+  lock
+  back_up
+  prune
+  ((DRY_RUN == 0)) || what="would be backed up"
+  echo "$DONE $what, $SKIPPED skipped, $FAILED failed"
+  ((DONE > 0 && FAILED == 0))
 }
 
 main "$@"

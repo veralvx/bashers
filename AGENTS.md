@@ -65,6 +65,6 @@ The git hooks (`just install-hooks`) check the same before a commit and a push; 
 
 ## 7. Before you claim a change is done
 
-Run `just checks`, and `just vm-test` for a change to `flash` or `persist`. Say which you ran: a pass is
-claimed only for what ran. If a check fails for reasons unrelated to your change, say so rather than
-working around it.
+Run `just checks`, and `just vm-test` for a change to `flash`, `persist` or `rsync-backup`. Say which you
+ran: a pass is claimed only for what ran. If a check fails for reasons unrelated to your change, say so
+rather than working around it.
