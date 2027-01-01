@@ -2,7 +2,7 @@
 # consumer's nixpkgs, and ShellCheck run in its build. docs/packaging.md says why.
 #
 # `inheritPath = false` drops the caller's PATH, so an undeclared command is not found. The
-# extractors, bin2chd, compressman and clean-caches keep it behind their inputs, and typreview does
+# extractors, bin2chd and compressman keep it behind their inputs, and typreview does
 # for Zathura, which opens a link with the user's xdg-open and browser.
 #
 # Nothing checks runtimeInputs: a missing entry fails only when the script runs, and only where
@@ -78,10 +78,11 @@ lib.mapAttrs tool {
   clean-caches = {
     description = "Remove cache directories, found by their CACHEDIR.TAG";
     runtimeInputs = with pkgs; [
-      coreutils
+      coreutils # readlink rm sort
       findutils
-      gawk # --help
+      util-linux # findmnt
     ];
+    inheritPath = false;
   };
 
   compresspdf = {
