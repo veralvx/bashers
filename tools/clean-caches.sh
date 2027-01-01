@@ -4,6 +4,7 @@
 # docs/tools.md.
 
 set -euo pipefail
+unset TMOUT # it limits each read, and so how long find can take to the next tag
 
 PROG=${0##*/}
 # The first 43 bytes of a tag: https://bford.info/cachedir/
@@ -19,8 +20,8 @@ ONE_FS=0
 FOUND=()           # each with a / at its end
 declare -A NAMED   # those found by --name
 declare -A HELD    # what is not to be removed, and why
-declare -A MOUNTED # by where: the device, and the path in its file system that is seen there
-HOMES=()           # each home directory, and what it is in
+declare -A MOUNTED # where something is
+HOMES=()
 TARGETS=()
 REMOVED=0 KEPT=0 FAILED=0
 UNREAD=0  # something could not be read
@@ -46,8 +47,9 @@ Options:
   The NAME can follow its option after an '=' too.
 
 A tag says that a directory can be left out of backups, which for some is not that it can be lost:
-  - Python's environments (virtualenv, uv) and what direnv, Meltano and pipx tag are kept: they can hold
-    what was installed by hand, or a database. --name removes them.
+  - Environments (virtualenv, uv, pixi) and what direnv, kas, Meltano and pipx tag are kept: they can hold
+    what was installed or changed by hand, or a database. --name removes them, and so does a cache around
+    them.
   - One that somebody tagged by hand is removed as any other.
 
 It never removes a directory that something is mounted in, nor one that holds your home directory, and
@@ -119,10 +121,9 @@ add_root() {
   local dir
   resolve dir "$1" && [[ -d $dir ]] || die "no such directory: '$1'"
   case $dir/ in
-    // | /run/ | /var/) die "refusing to search $dir: it is the system's" ;;
     /usr/local/* | /usr/src/*) ;;
-    /bin/* | /boot/* | /dev/* | /efi/* | /etc/* | /gnu/* | /lib/* | /lib32/* | /lib64/* | /libx32/* | /nix/* | \
-      /ostree/* | /proc/* | /sbin/* | /sys/* | /sysroot/* | /usr/*) die "refusing to search $dir: it is the system's" ;;
+    // | /run/ | /var/ | /bin/* | /boot/* | /dev/* | /efi/* | /etc/* | /gnu/* | /lib/* | /lib32/* | /lib64/* | \
+      /libx32/* | /nix/* | /ostree/* | /proc/* | /sbin/* | /sys/* | /sysroot/* | /usr/*) die "refusing to search $dir: it is the system's" ;;
   esac
   ROOTS+=("$dir")
   IS_ROOT[$dir]=1
@@ -133,26 +134,31 @@ resolve() { IFS= read -rd '' "$1" < <(readlink -ez -- "$2"); }
 
 # ---------- what to remove ----------
 
-find_caches() {
-  local name names=() options=(-mindepth 1) tests=(-type f -name CACHEDIR.TAG)
-  for name in "${NAMES[@]}"; do names+=(-o -name "$name"); done
-  ((${#names[@]} == 0)) || tests=(-type d \( "${names[@]:1}" \) -prune -o "${tests[@]}")
-  ((ONE_FS == 0)) || options+=(-xdev)
-  # -mindepth 1: a DIR is not removed for its own name
-  find "${ROOTS[@]}" "${options[@]}" \( "${tests[@]}" \) -printf '%y%p\0'
+# Each list below ends with a mark that says how the command that made it ended. `wait "$!"` is to say that
+# too, but Bash 5.3 at times knows no such process, if that one was fast.
+
+# Sets HOMES: the caller's, and that of who ran sudo, which sets no $SUDO_HOME before 1.9.17.
+find_homes() {
+  local home sudo_home=""
+  [[ -z ${SUDO_USER-} ]] || IFS=: read -r _ _ _ _ _ sudo_home _ < <(getent passwd "$SUDO_USER") || true
+  for home in "${HOME-}" "$sudo_home"; do
+    [[ -n $home ]] || continue
+    # -m, as the way to it can be one that the caller may not go
+    IFS= read -rd '' home < <(readlink -mz -- "$home")
+    hold "$home" "it holds a home directory"
+    [[ ! -d $home ]] || HOMES+=("$home")
+  done
 }
 
-search() {
-  local found path
-  while IFS= read -rd '' found; do
-    path=${found:1}
-    case $found in
-      d*) NAMED[$path]=1 ;;
-      *) path=${path%/CACHEDIR.TAG} ;;
-    esac
-    FOUND+=("$path/")
-  done < <(find_caches)
-  wait "$!" || UNREAD=1 # find has said what
+# find_caches: prints each tag (t), directory of a NAME (n, and its depth) and home directory (h). That one is
+# known by its inode too: rm could reach it by another path, as through a bind mount.
+find_caches() {
+  local home name options=(-ignore_readdir_race) tests=() status=0
+  ((ONE_FS == 0)) || options+=(-xdev)
+  for home in "${HOMES[@]}"; do tests+=(-type d -samefile "$home" -printf 'h%p\0' ','); done
+  for name in "${NAMES[@]}"; do tests+=(-type d -name "$name" -printf 'n%d%p\0' ','); done
+  find "${ROOTS[@]}" "${options[@]}" "${tests[@]}" -type f -name CACHEDIR.TAG -printf 't%p\0' || status=$?
+  printf 'end%d\0' "$status"
 }
 
 # hold PATH WHY: it is not to be removed, nor is any directory that it is in.
@@ -164,49 +170,45 @@ hold() {
   done
 }
 
-# After the search, which can itself mount something.
-hold_all() {
-  local mount device root home homes=()
-  for home in "${HOME-}" "${SUDO_HOME-}"; do
-    # Before the list, as this too can mount something
-    [[ -z $home ]] || ! resolve home "$home" || homes+=("$home")
-  done
-  while read -r mount device root; do
-    printf -v mount %b "$mount" # blanks are \x20
-    printf -v root %b "$root"
-    MOUNTED[$mount]=$device$root
-    hold "$mount" "something is mounted in it"
-  done < <(findmnt -rno TARGET,MAJ:MIN,FSROOT)
-  wait "$!" || fail "cannot list what is mounted"
-  for home in "${homes[@]}"; do hold_home "$home"; done
+search() {
+  local found="" path
+  while IFS= read -rd '' found && [[ $found != end* ]]; do
+    path=/${found#*/}
+    case $found in
+      h*) hold "$path" "it holds a home directory" ;;
+      n0*) ;; # a DIR is not removed for its own name
+      n*)
+        NAMED[$path]=1
+        FOUND+=("$path/")
+        ;;
+      *) FOUND+=("${path%CACHEDIR.TAG}") ;;
+    esac
+  done < <(find_caches)
+  case $found in
+    end0) ;;
+    end1) UNREAD=1 ;;                   # find has said what
+    *) fail "the search did not end" ;; # so what it did not print can be a home directory
+  esac
 }
 
-# hold_home PATH: also by its other paths, as through a bind mount. The list of the mounts tells them. HOMES
-# is for what it does not tell: a mount that another covers, or the / of a chroot.
-hold_home() {
-  local why="it holds a home directory" path=$1 inside mount root
-  hold "$1" "$why"
-  while [[ -n $path ]]; do
-    HOMES+=("$path")
-    path=${path%/*}
-  done
-  path=$1
-  while [[ -n $path && -z ${MOUNTED[$path]-} ]]; do path=${path%/*}; done
-  inside=${MOUNTED[${path:-/}]-}
-  [[ -n $inside ]] || return 0
-  inside=${inside%/}${1#"$path"}
-  for mount in "${!MOUNTED[@]}"; do
-    root=${MOUNTED[$mount]%/}
-    [[ $inside/ != "$root"/* ]] || hold "${mount%/}${inside#"$root"}" "$why"
-  done
+# After the search, which can itself mount something.
+hold_mounts() {
+  local mount=""
+  while IFS= read -r mount && [[ $mount != ok ]]; do
+    printf -v mount %b "$mount" # blanks are \x20
+    MOUNTED[$mount]=1
+    hold "$mount" "something is mounted in it"
+  done < <(findmnt -rno TARGET && echo ok)
+  [[ $mount == ok ]] || fail "cannot list what is mounted"
 }
 
 # choose: sets TARGETS. In byte order, and with a / at their end, what is in a directory comes right after it:
 # so the last one chosen is the only one that can hold the next.
 choose() {
   local dir last="" sorted
-  mapfile -d '' -t sorted < <(printf '%s\0' "${FOUND[@]}" | LC_ALL=C sort -zu)
-  wait "$!" || fail "cannot sort what was found"
+  mapfile -d '' -t sorted < <(printf '%s\0' "${FOUND[@]}" | LC_ALL=C sort -zu && printf 'ok\0')
+  [[ ${sorted[*]: -1} == ok ]] || fail "cannot sort what was found"
+  unset 'sorted[-1]'
   for dir in "${sorted[@]}"; do
     [[ -z $last || $dir != "$last"* ]] || continue
     ! elsewhere "${dir%/}" || continue
@@ -230,23 +232,26 @@ elsewhere() {
 
 # wanted PATH: it is a cache, or was named, and can go.
 wanted() {
-  local home
   [[ -n ${NAMED[$1]-} ]] || is_cache "$1" || return
-  for home in "${HOMES[@]}"; do
-    [[ ! $1 -ef $home ]] || hold "$1" "it holds a home directory"
-  done
   [[ -n ${HELD[$1]-} ]] || return 0
   err "not removed: $(printf %q "$1"): ${HELD[$1]}"
   FAILED=$((FAILED + 1))
   return 1
 }
 
+# gone DIR: its program removed it meanwhile. One whose path is longer than PATH_MAX only looks so.
+gone() {
+  local LC_ALL=C # for bytes
+  [[ ! -d $1 ]] && ((${#1} < 4096))
+}
+
 is_cache() {
-  local text="" why=""
+  local text why=""
   # -n, as -N leaves NULs out, and would take a wrong signature
+  # -v: an error leaves $text unset, and the end of the file does not
   # No `if !`: Bash does not invert a redirection that fails
-  { IFS= LC_ALL=C read -r -d '' -n 1000 text || true; } 2> /dev/null < "$1/CACHEDIR.TAG" || {
-    [[ -d $1 ]] || return # its program removed it meanwhile
+  { IFS= read -r -d '' -n 1000 text || [[ -v text ]]; } 2> /dev/null < "$1/CACHEDIR.TAG" || {
+    ! gone "$1" || return
     err "cannot read $(printf %q "$1/CACHEDIR.TAG")"
     UNREAD=1
     return 1
@@ -254,7 +259,9 @@ is_cache() {
   [[ $text == "$SIGNATURE"* ]] || return
   if [[ -e $1/pyvenv.cfg ]]; then
     why="a Python environment"
-  elif [[ $text =~ "created by "(direnv|Meltano|pipx) ]]; then
+  elif [[ -d $1/conda-meta ]]; then
+    why="a conda environment"
+  elif [[ $text =~ "created by "(direnv|kas|Meltano|pipx) ]]; then
     why="tagged by ${BASH_REMATCH[1]}, for which it is more than a cache"
   fi
   [[ -n $why ]] || return 0
@@ -269,8 +276,10 @@ is_cache() {
 remove() {
   local tag=""
   [[ ! -f $1/CACHEDIR.TAG ]] || IFS= read -rd '' tag 2> /dev/null < "$1/CACHEDIR.TAG" || true
-  find "$1" -mindepth 1 -maxdepth 1 ! -name CACHEDIR.TAG -exec rm -rf -- {} + || return
-  rm -rf -- "$1" && return
+  # The long options are for what was mounted in it since the search, if it is another file system
+  find "$1" -mindepth 1 -maxdepth 1 ! \( -type f -name CACHEDIR.TAG \) \
+    -exec rm -rf --one-file-system --preserve-root=all -- {} + || return
+  rm -f -- "$1/CACHEDIR.TAG" && rmdir -- "$1" && return
   # Something writes in it, as a build does, or the directory that it is in is read-only
   [[ -z $tag || ! -d $1 || -e $1/CACHEDIR.TAG ]] || printf %s "$tag" > "$1/CACHEDIR.TAG"
   return 1
@@ -286,7 +295,7 @@ remove_all() {
   done
   for dir in "${TARGETS[@]}"; do
     [[ -z $SIGNAL ]] || break
-    [[ -d $dir ]] || continue # as in is_cache
+    [[ -d $dir ]] || continue # it went meanwhile
     if ((DRY_RUN)); then
       say "would remove" "$dir" ""
     elif remove "$dir"; then
@@ -313,9 +322,11 @@ interrupted() {
 main() {
   local removed=removed
   parse_args "$@"
+  find_homes
+  cd / # find fails if it cannot return to where it was started, as in the directory of another user
   search
   if ((${#FOUND[@]})); then
-    hold_all
+    hold_mounts
     choose
     remove_all
   fi

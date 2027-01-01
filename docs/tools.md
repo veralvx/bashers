@@ -28,19 +28,28 @@ that: [virtualenv] does it so that the directory is "not meant to be backed up".
 
 - a directory with a `pyvenv.cfg`: an environment, of virtualenv or [uv], those of `uv tool install`
   included. What was installed in it by hand is written down nowhere. uv's tag does not name uv;
+- one with a `conda-meta`: what [rattler] makes for pixi and mise, tools that were installed included. The
+  words of the tag do not tell it, as rattler's [cache][rattler-cache] gets the same;
 - what [direnv] tags, which holds such environments one level down, and Ruby's gems and Go's modules;
+- what [kas] tags, the build directory of Yocto, where [devtool] has the sources that one works on;
 - what [Meltano] tags, which holds its database;
 - what [pipx] tags: the interpreters of what it installed, and, in the same words, the cache of
   `pipx run`, which cannot be told from them.
 
+For the last four, the comment in the tag is read, which the specification says to ignore: nothing else
+tells them.
+
 One that is in a cache goes with it: uv's cache and tox's directory have environments that nobody
-filled. A tag that somebody made by hand to keep a directory out of backups cannot be told from uv's.
+filled. uv calls it never safe to change [its cache][uv-cache] by hand, so do not do it while uv runs. A
+tag that somebody made by hand to keep a directory out of backups cannot be told from uv's.
 
 - A directory that something is mounted in is refused: `rm` would empty what is mounted, and then fail.
   `rm --one-file-system` and `find -xdev` do not see a bind mount of the same file system, so `-x` too
-  goes by the list of what is mounted. The same list tells where else the home directory is seen, as
-  with a bind mount of `/home`: no directory that holds it there is removed either. The layers
-  of an overlay are not known from it: do not run it on the one that your home directory is in.
+  goes by the list of what is mounted. What is mounted in it after that list was made, `rm` leaves only if it
+  is another file system. So a Btrfs subvolume in a cache stays as well, which is said.
+- A home directory is known by its path, and by its inode, as `find` meets it also through a bind mount.
+  If `find` does not end, nothing is removed: it could have met one. With an overlay, its layers hold files of other inodes: do not
+  search the layer that your home directory is in.
 - The tag goes last, and only if the rest went. Without it, what is left of a cache would never be
   found again, and the next run would say that there is nothing. It is put back if the directory itself
   cannot go, as when a build still writes in it.
@@ -54,9 +63,14 @@ directories, and `rm` follows it. They can as well tag one. So it is for one's o
 
 [cachedir]: https://bford.info/cachedir/
 [direnv]: https://github.com/direnv/direnv/blob/master/stdlib.sh
+[devtool]: https://github.com/openembedded/openembedded-core/blob/master/scripts/devtool
+[kas]: https://github.com/siemens/kas/blob/master/kas/libcmds.py
 [meltano]: https://github.com/meltano/meltano/blob/main/src/meltano/core/project_dirs_service.py
 [pipx]: https://github.com/pypa/pipx/blob/main/src/pipx/main.py
+[rattler]: https://github.com/conda/rattler/blob/main/crates/rattler_conda_types/src/prefix.rs
+[rattler-cache]: https://github.com/conda/rattler/blob/main/crates/rattler_cache/src/lib.rs
 [uv]: https://github.com/astral-sh/uv/blob/main/crates/uv-virtualenv/src/virtualenv.rs
+[uv-cache]: https://github.com/astral-sh/uv/blob/main/docs/concepts/cache.md
 [virtualenv]: https://github.com/pypa/virtualenv/blob/main/src/virtualenv/create/creator.py
 
 ## compresspdf

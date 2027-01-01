@@ -78,8 +78,9 @@ lib.mapAttrs tool {
   clean-caches = {
     description = "Remove cache directories, found by their CACHEDIR.TAG";
     runtimeInputs = with pkgs; [
-      coreutils # readlink rm sort
+      coreutils # readlink rm rmdir sort
       findutils
+      getent
       util-linux # findmnt
     ];
     inheritPath = false;

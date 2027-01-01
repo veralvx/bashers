@@ -72,22 +72,24 @@ check "goes, and not that directory" test -d "$d/build" -a ! -e "$d/build/build"
 # ---------- what is kept ----------
 
 d=$WORK/kept
-tagged "$d"/{venv,venv/deep/cache,hand,uv/env} "$d"/{direnv,meltano,pipx}
+tagged "$d"/{venv,venv/deep/cache,hand,uv/env} "$d"/{direnv,kas,meltano,pipx,pixi}
+mkdir "$d/pixi/conda-meta"
 touch "$d/venv/pyvenv.cfg" "$d/uv/env/pyvenv.cfg"
 tagged "$d/uv"
-for name in direnv meltano pipx; do
+for name in direnv kas meltano pipx; do
   sed -i "s/by a test/by ${name/mel/Mel}/" "$d/$name/CACHEDIR.TAG"
 done
 check "what the tag is no proof for" exits 0 clean-caches "$d"
-check "is counted" says "3 removed, 4 kept, 0 failed"
+check "is counted" says "3 removed, 6 kept, 0 failed"
 check "is told, with why" says "kept  $d/venv: a Python environment"
+check "a conda one too" says "kept  $d/pixi: a conda environment"
 check "and by whom" says "kept  $d/meltano: tagged by Meltano"
-check "stays" test -d "$d/venv" -a -d "$d/direnv" -a -d "$d/meltano" -a -d "$d/pipx"
+check "stays" test -d "$d/venv" -a -d "$d/direnv" -a -d "$d/meltano" -a -d "$d/pipx" -a -d "$d/pixi" -a -d "$d/kas"
 check "one found twice" exits 0 clean-caches -n "$d/venv" "$d/venv" "$d/venv"
 check "is kept once" says "0 would be removed, 1 kept, 0 failed"
 check "a cache in it goes, and an environment in a cache" test ! -e "$d/venv/deep/cache" -a ! -e "$d/uv" -a ! -e "$d/hand"
 check "named, it goes" exits 0 clean-caches --name venv "$d" "$d/venv"
-check "without a word of keeping it" says "1 removed, 3 kept, 0 failed"
+check "without a word of keeping it" says "1 removed, 5 kept, 0 failed"
 
 # ---------- what is refused ----------
 
@@ -98,8 +100,11 @@ check "and a cache in it goes" test -d "$HOME" -a ! -e "$HOME/code/target"
 check "nor is one removed by its name" exits 1 clean-caches --name home "$WORK"
 check "and it is there" test -d "$HOME/code"
 mkdir -p "$WORK/sudo/users/someone"
-check "nor is that of who ran sudo" exits 1 env "SUDO_HOME=$WORK/sudo/users/someone" clean-caches --name users "$WORK/sudo"
+stub getent <<< "[ \"\$*\" = 'passwd some one' ] && echo 'some one:x:1000:100::$WORK/sudo/users/someone:/bin/sh'"
+PATH="$WORK/stubs:$PATH" check "nor is that of who ran sudo" exits 1 env "SUDO_USER=some one" "$script" --name users "$WORK/sudo"
 check "for that reason" says "$WORK/sudo/users: it holds a home directory"
+rm "$WORK/stubs/getent"
+check "who ran sudo is nobody that is known" exits 0 env "SUDO_USER=no such user" clean-caches "$WORK/sudo"
 ln -s sudo/users/someone "$WORK/linked"
 check "a HOME that is a link" exits 1 env "HOME=$WORK/linked" clean-caches --name users "$WORK/sudo"
 check "both are there" test -d "$WORK/sudo/users/someone"
@@ -168,10 +173,34 @@ else
   check "an error is on stderr, with --quiet too" grep -qF "cannot read $d/c" "$WORK/err"
   check "the summary on stdout" test "$(cat "$WORK/out")" = "0 removed, 0 kept, 0 failed"
   mkdir "$d/unread" && chmod 0 "$d/unread"
+  tagged "$d/way"
+  mkdir -p "$d/way/shut/me"
+  chmod 300 "$d/way/shut"
+  check "a home directory behind one that cannot be read" exits 1 env "HOME=$d/way/shut/me" clean-caches "$d/way"
+  check "is known too" says "not removed: $d/way: it holds a home directory"
+  chmod 0 "$d/way/shut"
+  check "or that cannot be entered" exits 1 env "HOME=$d/way/shut/me" clean-caches "$d/way"
+  check "is known as well" says "not removed: $d/way: it holds a home directory"
+  chmod 700 "$d/way/shut"
+  tagged "$d/from/c"
+  mkdir "$d/cwd"
+  check "from a directory that cannot be entered" env -C "$d/cwd" bash -c "chmod 0 . && clean-caches '$d/from'"
+  check "a cache goes" test ! -e "$d/from/c"
   check "a directory that cannot be read" exits 1 clean-caches -n "$d/unread"
   chmod 700 "$d/unread"
 fi
 chmod -R u+rw "$d"
+
+d=$WORK/long
+mkdir -p "$d"
+(
+  cd "$d"
+  name=$(printf '%0250d' 0)
+  for _ in {1..17}; do mkdir "$name" && cd -P "$name" 2> /dev/null; done
+  tagged .
+)
+check "a path that is too long for the system" exits 1 clean-caches "$d"
+check "is not passed over" says "cannot read"
 
 d=$WORK/cwd
 tagged "$d/x/y"
@@ -185,7 +214,7 @@ tagged "$d"/{held,held/inner,free}
 mv "$d/held" "$d/held 1"
 mkdir "$d/held 1/a"
 # shellcheck disable=SC1003  # one backslash, for the \x20 of findmnt
-stub findmnt <<< "echo '$d/held"'\x201/a 0:1 /'"'"
+stub findmnt <<< "echo '$d/held"'\x201/a'"'"
 PATH="$WORK/stubs:$PATH" check "a cache that something is mounted in" exits 1 "$script" "$d"
 check "is refused, by its name" says "not removed: $d/held\\ 1: something is mounted in it"
 check "and the others go, one in it included" test -d "$d/held 1/a" -a ! -e "$d/held 1/inner" -a ! -e "$d/free"
@@ -194,7 +223,7 @@ stub findmnt <<< 'exit 1'
 PATH="$WORK/stubs:$PATH" check "no list of the mounts -> 1" exits 1 "$script" "$d"
 check "and nothing goes" test -d "$d/held 1"
 tagged "$d/disk/x" "$d/here"
-stub findmnt <<< "echo '$d/disk 0:1 /'"
+stub findmnt <<< "echo '$d/disk'"
 PATH="$WORK/stubs:$PATH" check "-x" exits 0 "$script" -x "$d/disk" "$d/here"
 check "takes a DIR that is mounted itself" test ! -e "$d/disk/x" -a ! -e "$d/here"
 tagged "$d/disk/x" "$d/disk/x/y" "$d/here"
@@ -230,24 +259,58 @@ if unshare -rm true 2> /dev/null; then
   check "one that is tagged itself" exits 1 env "HOME=$WORK/other/me" \
     unshare -rm sh -c 'mount --bind "$1" "$2" && clean-caches "$3"' sh "$d/users" "$WORK/other" "$d"
   check "stays too" test -d "$d/users/me"
-  mkdir -p "$d/old" "$WORK/other/me"
+  mkdir -p "$WORK/old" "$WORK/other/me"
   # findmnt lists the first mount too, which the second covers
   # shellcheck disable=SC2016  # its own
   check "one past a mount that is covered" exits 1 env "HOME=$WORK/other/me" \
-    unshare -rm sh -c 'mount --bind "$1/old" "$2/me" && mount --bind "$1/users" "$2" && clean-caches "$1"' sh "$d" "$WORK/other"
+    unshare -rm sh -c 'mount --bind "$3" "$2/me" && mount --bind "$1/users" "$2" && clean-caches "$1"' sh "$d" "$WORK/other" "$WORK/old"
   check "stays as well" test -d "$d/users/me"
+  tagged "$d"
+  # shellcheck disable=SC2016  # its own
+  check "what holds it, past one" exits 1 env "HOME=$WORK/other/me" \
+    unshare -rm sh -c 'mount --bind "$3" "$2/me" && mount --bind "$1/users" "$2" && clean-caches "$1"' sh "$d" "$WORK/other" "$WORK/old"
+  check "stays as well, too" test -d "$d/users/me"
+  tagged "$WORK/late"
+  mkdir "$WORK/late/m"
+  stub sort <<< "$(command -v mount) -t tmpfs t '$WORK/late/m' && : > '$WORK/late/m/file'; exec $(command -v sort) \"\$@\""
+  # shellcheck disable=SC2016  # its own
+  PATH="$WORK/stubs:$PATH" check "what is mounted after the list was made" \
+    unshare -rm sh -c '! "$1" "$2" > /dev/null 2>&1 && test -e "$2/m/file"' sh "$script" "$WORK/late"
+  rm "$WORK/stubs/sort"
 else
   echo "SKIP a real mount: no user namespace here"
 fi
 
 # ---------- a program that fails, and signals ----------
 
+# Bash 5.3 can lose the status of a process substitution, about once in a thousand
+tagged "$WORK/lost/x"
+check "a status that Bash lost" exits 0 env 'BASH_FUNC_wait%%=() { return 127; }' "$script" "$WORK/lost"
+check "is not needed" says "1 removed, 0 kept, 0 failed"
+
 stub sort <<< 'exit 2'
 PATH="$WORK/stubs:$PATH" check "a sort that fails is not an empty list" exits 1 "$script" "$d"
+check "and is named" test "$(cat "$WORK/.log")" = "clean-caches.sh: cannot sort what was found"
 tagged "$WORK/gone/a" "$WORK/gone/b"
 stub sort <<< "$(command -v rm) -r '$WORK/gone/a'; exec $(command -v sort) \"\$@\""
 PATH="$WORK/stubs:$PATH" check "a cache that goes before it is looked at" exits 0 "$script" "$WORK/gone"
 check "is none" says "1 removed, 0 kept, 0 failed"
+tagged "$WORK/killed"
+stub find <<< "$(command -v find) \"\$@\"; kill -9 \$\$"
+PATH="$WORK/stubs:$PATH" check "a search that was killed" exits 1 "$script" "$WORK/killed"
+check "is not one that ended" says "the search did not end"
+check "and nothing goes" test -d "$WORK/killed"
+rm "$WORK/stubs/find"
+tagged "$WORK/slow"/{a,b}
+stub find <<< "case \$* in *CACHEDIR*printf*) sleep 2 ;; esac; exec $(command -v find) \"\$@\""
+PATH="$WORK/stubs:$PATH" check "a search that is slower than \$TMOUT" exits 0 env TMOUT=1 "$script" "$WORK/slow"
+check "is not cut short" says "2 removed, 0 kept, 0 failed"
+rm "$WORK/stubs/find"
+# A directory opens, and then cannot be read: as a tag on a bad disk
+tagged "$WORK/bad"
+stub sort <<< "cd '$WORK/bad' && $(command -v rm) CACHEDIR.TAG && $(command -v mkdir) CACHEDIR.TAG; exec $(command -v sort) \"\$@\""
+PATH="$WORK/stubs:$PATH" check "a tag that fails as it is read" exits 1 "$script" "$WORK/bad"
+check "is not a wrong one" says "cannot read $WORK/bad/CACHEDIR.TAG"
 rm "$WORK/stubs/sort"
 
 d=$WORK/signal
@@ -279,14 +342,14 @@ fi
 
 # One that its own program removes before its turn
 tagged "$d"/{a,b,c}
-stub rm <<< "case \$* in */a) $rm -rf '$d/b' ;; esac; exec $rm \"\$@\""
+stub rm <<< "case \$* in */a/CACHEDIR.TAG) $rm -rf '$d/b' ;; esac; exec $rm \"\$@\""
 PATH="$WORK/stubs:$PATH" check "one that went meanwhile" exits 0 "$script" "$d"
 check "is no failure" says "2 removed, 0 kept, 0 failed"
 "$rm" "$WORK/stubs/rm"
 
 tagged "$d"/{a,b,c}
-# shellcheck disable=SC2016  # the stub expands it
-stub find <<< 'kill -TERM "$PPID"; exec sleep 20'
+# The parent of find is the process substitution, whose parent is the script.
+stub find <<< "read -r _ _ _ script _ < /proc/\$PPID/stat && kill -TERM \$script; exec sleep 20"
 SECONDS=0
 PATH="$WORK/stubs:$PATH" check "also while it searches" exits 143 "$script" "$d"
 check "at once" test "$SECONDS" -lt 15
