@@ -17,6 +17,7 @@
         tools.persist
         pkgs.lvm2 # dmsetup
         pkgs.btrfs-progs
+        pkgs.libisoburn # xorriso
       ];
     };
     testScript = ''

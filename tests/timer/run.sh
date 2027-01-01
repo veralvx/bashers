@@ -41,7 +41,7 @@ pids() { grep -hoE '(PID|pid)=[0-9]+' "$state"/* | cut -d= -f2; }
 # the DURATION column of a background timer, which is then cancelled
 duration() {
   timer -n -b "$@" > /dev/null || true
-  timer --list | awk 'NR == 2 { print $4, $5, $6 }' | sed 's/ *$//'
+  timer --list | tail -n +2 | cut -c 33-
   timer --kill-all > /dev/null
 }
 check "010m is ten minutes" test "$(duration 010m)" = 10m

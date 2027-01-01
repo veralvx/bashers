@@ -10,7 +10,7 @@ Command-line tools in Bash for Linux, each packaged with its dependencies by Nix
 | `compressman`                               | Convert games to the compressed format their emulator reads (CHD, RVZ, ZIP), and back |
 | `compresspdf`                               | Compress a PDF, to a size cap if asked                                                |
 | `flash`                                     | Write a disk image to a USB drive or SD card, and verify it                           |
-| `persist`                                   | Add a persistence partition to a USB drive flashed with a Debian live image           |
+| `persist`                                   | Make a live USB stick keep its changes: Debian, Ubuntu, Arch, Fedora, NixOS, others   |
 | `rsync-backup`                              | Mirror a set of paths into a backup directory                                         |
 | `sax`                                       | Extract the audio of presentations                                                    |
 | `timer`                                     | Countdown timer, in the foreground or the background                                  |
