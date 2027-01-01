@@ -11,7 +11,7 @@ Command-line tools in Bash for Linux, each packaged with its dependencies by Nix
 | `compresspdf`                               | Compress a PDF, to a size cap if asked                                                |
 | `flash`                                     | Write a disk image to a USB drive or SD card, and verify it                           |
 | `persist`                                   | Make a live USB stick keep its changes: Debian, Ubuntu, Arch, Fedora, NixOS, others   |
-| `rsync-backup`                              | Mirror a set of paths into a backup directory                                         |
+| `rsync-backup`                              | Mirror directories and files into a backup directory                                  |
 | `sax`                                       | Extract the audio of presentations                                                    |
 | `timer`                                     | Countdown timer, in the foreground or the background                                  |
 | `typreview`                                 | Preview a [Typst](https://typst.app) document in Zathura, recompiled as it changes    |

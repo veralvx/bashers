@@ -3,7 +3,7 @@
 ```sh
 just test                # every suite, in Nix's sandbox
 just test timer sax      # these
-just vm-test             # flash and persist, on the disks of a virtual machine
+just vm-test             # flash, persist and rsync-backup, on the disks of a virtual machine
 just coverage            # which lines the suites run
 just checks              # all but the virtual machine
 ```
@@ -25,22 +25,26 @@ The `starts` check starts every command with an empty environment, and `typrevie
 as its suite would not miss Zathura.
 
 Not covered: `clean-caches` on a real mount, and as the first process of a container, where the builder
-allows no namespaces, on a Btrfs subvolume, under a real sudo, in `/usr/local`, in a directory that
-others change meanwhile, and in a locale whose order is not that of the bytes; `sax` on a `.ppt` that
-is for PowerPoint 95 too, on a track past 4 GiB, and on a full disk; `timer`'s notification and sound,
-with a real server, a suspend, another user's directory in `/tmp`, 9999 timers, and the id that is
-given up while another timer claims it; `typreview` in the real Zathura, whose links need the caller's
-`PATH`, without a `/dev/shm`, and beside another user's directories; `compresspdf` past 9999 pages, on
-a full workspace, with ImageMagick, on images of more pixels than a JPEG or img2pdf takes, and beside
-another user's directories; `cargo-hash` against the real crates.io; a disk replaced while a tool asks;
-a stick that lies about its size or its writes; file systems that cannot hold what ext4 does, such as
-FAT. Of `flash`: the lock of another process, a mount in another namespace, an image on a device above
-the target, an empty image, an `umount` that fails. Of `persist`: the start of a live system from what
-it makes, which was tried by hand ([docs/tools.md](tools.md#what-persist-makes)), the lock of another
-process, a kernel without diskseq, sectors of 4 KiB, a disk past 2 TiB, a table of another kind or with
-absurd sizes, an ISO or a partition that cannot be read, a partition that another program makes while
-it asks, an `umount` or a label for SELinux that fails, a signal while it adds the partition, and a run
-without root.
+allows no namespaces, on a Btrfs subvolume, under a real sudo, in `/usr/local`, in a directory that others
+change meanwhile, and in a locale whose order is not that of the bytes; `rsync-backup` on exFAT by FUSE, on
+a network file system, on a full disk, with a real autofs, in a chroot, under a real sudo, with a directory
+service, and where others change the target meanwhile; `sax` on a `.ppt` that is for PowerPoint 95 too, on a
+track past 4 GiB, and on a full disk; `timer`'s notification and sound, with a real server, a suspend,
+another user's directory in `/tmp`, 9999 timers, and the id that is given up while another timer claims it;
+`typreview` in the real Zathura, whose links need the caller's `PATH`, without a `/dev/shm`, and beside
+another user's directories; `compresspdf` past 9999 pages, on a full workspace, with ImageMagick, on images
+of more pixels than a JPEG or img2pdf takes, and beside another user's directories; `cargo-hash` against the
+real crates.io; a disk replaced while a tool asks; a stick that lies about its size or its writes; file
+systems that cannot hold what ext4 does, such as FAT, but for `rsync-backup`. Of `flash`: the lock of
+another process, a mount in another namespace, an image on a device above the target, an empty image, an
+`umount` that fails. Of `persist`: the start of a live system from what it makes, which was tried by hand
+([docs/tools.md](tools.md#what-persist-makes)), the lock of another process, a kernel without diskseq,
+sectors of 4 KiB, a disk past 2 TiB, a table of another kind or with absurd sizes, an ISO or a partition
+that cannot be read, a partition that another program makes while it asks, an `umount` or a label for
+SELinux that fails, a signal while it adds the partition, and a run without root.
+
+The cases of `clean-caches` and `rsync-backup` with real mounts, and as the first process of a container, are
+skipped where namespaces are not allowed. `just vm-test` runs those of `rsync-backup`.
 
 Adding a stub or a fixture:
 
@@ -60,15 +64,16 @@ tests/cargo-hash/run.sh
 
 ## The virtual machine
 
-`tests/disk-tools/run.sh` overwrites `/dev/vdb` and `/dev/vdc`: never run it by hand. It is
-`vmTests`, not a check, as it wants KVM. Without it, some minutes, and Nix has to be told to go on:
+`tests/disk-tools/run.sh` and `tests/rsync-backup/disks.sh` overwrite `/dev/vdb` and `/dev/vdc`: never run
+them by hand. They are `vmTests`, not a check, as that wants KVM. Without it, some minutes, and Nix has to
+be told to go on:
 
 ```sh
 nix build .#vmTests.x86_64-linux.disk-tools -L --option system-features "kvm nixos-test"
 ```
 
-`mount` takes a disk's type from udev's database. After it makes a file system, the suite waits until
-udev has read the disk again: without that, it sometimes mounted one as what it held before.
+`mount` takes a disk's type from udev's database. After it makes a file system, each suite waits until
+udev has read the disk again: without that, one was sometimes mounted as what it held before.
 
 ## Coverage
 

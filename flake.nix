@@ -40,7 +40,7 @@
         }
       );
 
-      # flash and persist on real disks, in a virtual machine: it wants KVM, so it is not in
+      # flash, persist and rsync-backup on real disks, in a virtual machine: it wants KVM, so it is not in
       # `checks` (docs/testing.md)
       vmTests.x86_64-linux = import ./nix/vm-tests.nix {
         pkgs = pkgsFor.x86_64-linux;

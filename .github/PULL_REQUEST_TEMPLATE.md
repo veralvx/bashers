@@ -10,6 +10,6 @@
 
 - [ ] Passes local CI (`just checks`).
 - [ ] A fix comes with a test that fails without it.
-- [ ] A change to `flash` or `persist` passes `just vm-test`.
+- [ ] A change to `flash`, `persist` or `rsync-backup` passes `just vm-test`.
 - [ ] Commits follow [Conventional Commits](https://www.conventionalcommits.org/), a tool's scoped by
       its name.

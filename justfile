@@ -25,7 +25,7 @@ test *suites:
     nix build --no-update-lock-file --no-link --keep-going --print-build-logs \
         "${@/#/.#checks.$system.}"
 
-[doc("flash and persist on real disks, in a virtual machine: minutes with KVM (docs/testing.md)")]
+[doc("flash, persist and rsync-backup on real disks, in a virtual machine: minutes with KVM (docs/testing.md)")]
 vm-test:
     nix build --no-update-lock-file --no-link --print-build-logs .#vmTests.x86_64-linux.disk-tools
 
