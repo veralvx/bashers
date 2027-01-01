@@ -43,7 +43,7 @@ sum() { sha256sum < "$1"; }
 # The disk still holds what `before` read, and the tool failed saying $1.
 before() { sync && was=$(sum "$1"); }
 same() { sync && [ "$(sum "$1")" = "$was" ]; }
-refused() { [ "$rc" != 0 ] && says "$1"; }
+refused() { [ "$rc" = 1 ] && says "$1"; }
 # mount takes a disk's type from udev's database, which holds the last one until udev has read the
 # disk again: so after each new file system, and before a mount.
 probed() { udevadm trigger --settle "$@"; }
@@ -162,6 +162,7 @@ persist_() {
         truncate -s +1M "$W/live.iso"
         printf 'label: gpt\nfirst-lba: 64\nstart=64,size=%s\n' $((size - 64))
         ;;
+      short) printf 'label: dos\nstart=64,size=4096\n' ;;
       four) printf 'label: dos\nstart=64,size=100\nstart=164,size=100\nstart=264,size=100\nstart=364,size=100\n' ;;
       none) ;;
     esac > "$W/table"
@@ -186,15 +187,17 @@ persist_() {
   mkdir -p /srv/data /srv/new
 
   while read -r system root label option; do
-    image "$root" EFI/BOOT/grub.cfg='linux rd.live.image' # where AlmaLinux 9 has it
+    image "$root" EFI/BOOT/grub.cfg='linux rd.live.image rd.live.check' # where AlmaLinux 9 has it
     write
     run 'yes\n' persist -d $d
     check "$system: a partition with its label, and its option is told" \
       '[ $rc = 0 ] && kept && [ "$(blkid -p -s LABEL -o value "$(new)")" = $label ] && says "  $option"'
-    check "$system: sound" 'e2fsck -fn "$(new)"'
+    check "$system: sound, and without what Debian 11 cannot check" 'e2fsck -fn "$(new)" && ! dumpe2fs -h "$(new)" | grep orphan_file'
     check "$system: the partition is as long as its file system" \
       '[ "$(blockdev --getsize64 "$(new)")" = "$(dumpe2fs -h "$(new)" 2> /dev/null | awk "/^Block count/ { n = \$3 } /^Block size/ { print n * \$3 }")" ]'
     if [ "$root" = LiveOS ]; then
+      check "$system: an overlay with the SELinux context of /" \
+        '[ "$(for i in overlay ovlwork; do debugfs -R "ea_get /$i security.selinux" "$(new)" 2> /dev/null; done | grep -c "\"system_u:object_r:root_t:s0\"")" = 2 ]'
       check "$system: that its menu's test fails is told" 'says "will fail from then on" && says "tests the medium"'
     else
       check "$system: no word of a test of the medium" '! says "tests the medium"'
@@ -224,6 +227,16 @@ EOF
   write dos-at-0
   run 'yes\n' persist -d $d
   check "an image whose partition starts at 0" '[ $rc = 0 ] && kept && [ "$(blkid -p -s LABEL -o value ${d}2)" = persistence ]'
+  write short
+  run 'yes\n' persist -d $d
+  check "an image longer than its partition -> nothing of it is overwritten" '[ $rc = 0 ] && kept'
+  write
+  printf 'start=%s,size=6M,type=5\nstart=%s,size=1M\nstart=%s,size=1M\n' $((60 * 2048)) $((61 * 2048)) $((63 * 2048)) |
+    sfdisk -q --append --wipe never $d
+  udevadm settle
+  run 'yes\n' persist -d $d
+  check "three partitions, and two in the last -> a fourth, after them" \
+    '[ $rc = 0 ] && [ "$(lsblk -nro START ${d}4)" = $((66 * 2048)) ]'
   write gpt
   run 'yes\n' persist -d $d
   check "a GPT, whose copy is not at the end of the disk" \
@@ -248,11 +261,16 @@ EOF
   run 'yes\n' persist -d $d
   blockdev --setrw $d
   check "write-protected -> refused" 'untouched "write-protected"'
-  for wrong in "" "-d" "-d $d more" "--device $d"; do
+  for wrong in "" "-d" "-d -h" "--dev=" "-d $d more" "--device $d"; do
     # shellcheck disable=SC2086  # words
     run '' persist $wrong
     check "a mistake: persist $wrong -> 2" '[ $rc = 2 ] && says "--help"'
   done
+
+  run '' persist -d "$W"
+  check "not a disk -> refused" 'refused "is not a disk"'
+  run '' persist --help
+  check "the help" '[ $rc = 0 ] && says "Usage: persist"'
 
   printf 'start=%s,size=40M\n' $((100 * 2048)) | sfdisk -q --append --wipe never $d
   udevadm settle
@@ -325,11 +343,35 @@ EOF
   before $d
   run 'yes\n' persist -d $d
   check "openSUSE -> makes its own, so refused" 'untouched "makes its own partition"'
-  image LiveOS boot/grub2/grub.cfg='linux label=ARTIX overlay=livefs'
+  image live casper boot/grub/grub.cfg='linux /casper/vmlinuz boot=casper'
+  write
+  run 'no\n' persist -d $d
+  check "Mint 21.3, which has /live and /casper -> as Ubuntu" '[ $rc = 0 ] && says "Ubuntu or one derived"'
+  image live casper boot/grub/grub.cfg='linux /live/vmlinuz boot=live live-media-path=/casper'
+  write
+  run 'no\n' persist -d $d
+  check "LMDE 6, which has them too -> as Debian" '[ $rc = 0 ] && says "Debian or one derived"'
+  image live casper
   write
   before $d
   run 'yes\n' persist -d $d
-  check "Artix, laid out as Fedora -> refused" 'untouched "no live system"'
+  check "both, and no menu -> refused" 'untouched "cannot read the menu"'
+  for menu in 'linux /vmlinuz' $'linux boot=live\nlinux boot=casper'; do
+    image live casper boot/grub/grub.cfg="$menu"
+    write
+    before $d
+    run 'yes\n' persist -d $d
+    check "both, and a menu that does not tell -> refused" 'untouched "no live system"'
+  done
+  image LiveOS boot/grub2/grub.cfg='linux rd.live.image'
+  write
+  run 'no\n' persist -d $d
+  check "Bazzite, whose menu has no test of the medium -> no word of one" '[ $rc = 0 ] && says "Fedora or one derived" && ! says "test of the medium"'
+  image LiveOS boot/grub2/grub.cfg='linux root=install:CDLABEL=Install'
+  write
+  before $d
+  run 'yes\n' persist -d $d
+  check "the installer of Leap 16, laid out as Fedora -> refused" 'untouched "no live system"'
   image LiveOS
   write
   before $d

@@ -142,7 +142,7 @@ lib.mapAttrs tool {
     runtimeInputs = with pkgs; [
       coreutils
       util-linux # sfdisk lsblk blkid blockdev isosize findmnt swapon umount flock
-      e2fsprogs # mkfs.ext4
+      e2fsprogs # mkfs.ext4 debugfs
       libisoburn # xorriso, to read the ISO without mounting it
       systemd # udevadm
       gnugrep

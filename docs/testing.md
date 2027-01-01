@@ -34,9 +34,9 @@ file systems that cannot hold what ext4 does, such as FAT. Of `flash`: the lock 
 a mount in another namespace, an image on a device above the target, an empty image, an `umount`
 that fails. Of `persist`: the start of a live system from what it makes, which was tried by hand
 ([docs/tools.md](tools.md#what-persist-makes)), the lock of another process, a kernel without diskseq,
-sectors of 4 KiB, a disk past 2 TiB, a table that is neither MBR nor GPT, an ISO or a partition that
-cannot be read, a partition that another program makes while it asks, an `umount` that fails, and a run
-without root.
+sectors of 4 KiB, a disk past 2 TiB, a table of another kind or with absurd sizes, an ISO or a
+partition that cannot be read, a partition that another program makes while it asks, an `umount` or a
+label for SELinux that fails, a signal while it adds the partition, and a run without root.
 
 Adding a stub or a fixture:
 

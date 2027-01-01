@@ -100,23 +100,30 @@ refuses one that it does not know: a partition that nothing uses would be a fals
 | `/nix-store.squashfs` | NixOS                     | `live-home`    | `nixos/`, its user's home | [iso-image.nix], [mount-extra]  |
 
 - live-boot and casper look for those labels; the others take any, so it says what the partition holds.
-- Fedora's dracut waits for a key at the start if the two directories are not there.
+- casper looks for that label since Ubuntu 20.04: 18.04 and Mint 19 wanted another.
+- Without the two directories, Fedora's dracut keeps the changes in memory, after a message that can pass
+  unseen. The system's `/` takes its SELinux context from the first, so both get that of `/`, as
+  [livecd-iso-to-disk] gives them: without it, the services of Rocky 9 are denied what they need.
 - The kernel and the initramfs always come from the ISO: one that is upgraded is never started.
-- NixOS keeps only `/home`. Its initramfs has no driver for ext4, Btrfs or XFS, so the root cannot be on
-  the partition, and the store stays in memory. The home is made beforehand, as the partition is mounted
-  over the one that the system makes.
-- `/LiveOS` alone does not tell: Artix has it too, so the menu must have dracut's `rd.live.image`.
+- NixOS keeps only `/home`. From 26.05 its initramfs has no driver for ext4, Btrfs or XFS, so the root
+  cannot be on the partition, and the store stays in memory. The home is made beforehand, as the
+  partition is mounted over the one that the system makes.
+- Mint 21.3 and LMDE 6 have both `/live` and `/casper`, one a link to the other: the `boot=` of the menu
+  tells which of the two starts.
+- `/LiveOS` alone does not tell: the installer of Leap 16 has it too, so the menu must have dracut's
+  `rd.live.image`. Void, Solus and Artix are refused, as their menus are not where Fedora's is.
 - openSUSE is told from Fedora by its menu, which asks for persistence, and [kiwi] makes a partition for
   it at the first start. Ubuntu's casper makes one too, which it uses for logs until `persistent` is
   given: `persist` then has nothing to make, and says what to add.
 - Tails is refused, as its ISO has no partition table. Its menu turns live-boot's persistence off.
 - Manjaro is refused: its miso reads `cow_label`, but writes the changes to memory.
 
-Debian 13, Mint 22.3, Arch 2026.12, Fedora 45, and NixOS 26.05 and 26.11 were started twice from such a
-partition in a virtual machine: what the first start wrote, the second found.
+Debian 13, Ubuntu 26.04, Mint 22.3, Arch 2026.12, Fedora 45, Rocky 9.9, and NixOS 26.05 and 26.11 were
+started twice from such a partition in a virtual machine: what the first start wrote, the second found.
 
 A medium's check that covers its first sectors fails once a partition is added, as they hold the table.
-Fedora's menu starts with one by default, and the start [stops][dmsquash-live] when it fails.
+Fedora's menu starts with one by default, and the start [stops][dmsquash-live] when it fails. Not every
+menu of its kin has one, so `persist` warns only if this one does.
 
 ### How persist makes it
 
@@ -125,7 +132,9 @@ free space that `sfdisk` finds by itself can be a gap of some KiB between the tw
 
 The file system is written first, into the free space, and the partition added last. So a failure before
 that leaves the disk's partitions as they were, and no program sees a partition that is not ready.
-`mkfs.ext4 -d` fills it, so it is never mounted. It keeps its journal, as sticks are pulled out.
+`mkfs.ext4 -d` fills it, so it is never mounted. It keeps its journal, as sticks are pulled out. The
+empty inode tables, about 2 GB on a stick of 128 GB, are left to the first start, where the kernel writes them
+in the background: that is mke2fs's default, and nobody has to wait for it.
 
 The disk is [locked][block-device-locking] meanwhile, so that udev and udisks leave it alone. The number
 that the kernel gives each disk when it appears ([diskseq]) tells whether it is still the one that was
@@ -137,12 +146,13 @@ one there, for a [BIOS that wants it][lp-1922342], so it is put back.
 
 [archiso]: https://gitlab.archlinux.org/archlinux/mkinitcpio/mkinitcpio-archiso/-/blob/master/docs/README.bootparams
 [block-device-locking]: https://systemd.io/BLOCK_DEVICE_LOCKING
-[casper]: https://git.launchpad.net/ubuntu/+source/casper/tree/scripts/casper-helpers
+[casper]: https://git.launchpad.net/casper/tree/scripts/casper-helpers
 [diskseq]: https://www.kernel.org/doc/Documentation/ABI/testing/sysfs-block
 [dmsquash-live]: https://github.com/dracut-ng/dracut-ng/blob/main/modules.d/70dmsquash-live/dmsquash-live-root.sh
 [iso-image.nix]: https://github.com/NixOS/nixpkgs/blob/master/nixos/modules/installer/cd-dvd/iso-image.nix
 [kiwi]: https://github.com/OSInside/kiwi/blob/master/dracut/modules.d/55kiwi-live/kiwi-live-lib.sh
 [live-boot]: https://salsa.debian.org/live-team/live-boot/-/blob/master/components/9990-misc-helpers.sh
+[livecd-iso-to-disk]: https://github.com/livecd-tools/livecd-tools/blob/main/tools/livecd-iso-to-disk.sh
 [lp-1922342]: https://bugs.launchpad.net/ubuntu/+source/casper/+bug/1922342
 [mount-extra]: https://www.freedesktop.org/software/systemd/man/latest/systemd-fstab-generator.html
 [persistence.conf]: https://manpages.debian.org/stable/live-boot-doc/persistence.conf.5.en.html

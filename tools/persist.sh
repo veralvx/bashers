@@ -17,6 +17,7 @@ WORK="" # a directory of our own
 # What inspect finds
 NODES=() # the disk and its partitions
 SYSTEM="" LABEL="" OPTION="" KEPT=""
+TESTED=""      # not empty: its menu has a test of the whole medium
 TABLE=""       # dos or gpt
 READY=""       # the partition that the system uses already
 START=0 SIZE=0 # of the partition to be made
@@ -41,7 +42,7 @@ The systems, told apart by what the image holds, and what to add to the kernel's
 start for them to use the partition:
 
   Debian, Kali      persistence (Kali's menu has an entry with it)
-  Ubuntu, Mint      persistent
+  Ubuntu, Mint      persistent (both from version 20 on)
   Arch              cow_label=persistence
   Fedora            rd.live.overlay=LABEL=live-overlay:/overlay
   NixOS             systemd.mount-extra=LABEL=live-home:/home:ext4
@@ -49,8 +50,8 @@ start for them to use the partition:
 and those derived from them. NixOS keeps only /home, the others every change. openSUSE needs none of
 this: it makes its own partition at the first start.
 
-Adding a partition changes the disk, so a check of the whole medium, such as the one in Fedora's menu,
-fails from then on.
+Adding a partition changes the disk, so a check of the whole medium, such as the one that Fedora's
+menu starts with, fails from then on.
 
 Exit status: 0 if the system has its partition, now or already, or the answer was not yes; 1 if the
 disk is refused, or it fails; 2 for a mistake in the options.
@@ -146,25 +147,36 @@ inspect_use() {
 # mounts_of NODE: findmnt exits 1 for none, and for a failure too, which await_free backs up.
 mounts_of() { findmnt -rno TARGET -S "$1" || (($? == 1)); }
 
-# inspect_image: sets SYSTEM, LABEL, OPTION and KEPT.
+# inspect_image: sets SYSTEM, LABEL, OPTION, KEPT and TESTED.
 inspect_image() {
-  local root
-  SYSTEM="" LABEL=persistence KEPT="every change"
+  local root unread="cannot read the menu of the ISO image on $DEV, or it is where $PROG does not look"
+  SYSTEM="" LABEL=persistence KEPT="every change" TESTED=""
   # isosize exits 0 without one too.
   [[ $(blkid -p -n iso9660 -s TYPE -o value -- "$DEV") == iso9660 ]] ||
     fail "there is no ISO image on $DEV: write one first, with flash for instance"
   root=$(xorriso -no_rc -report_about FAILURE -indev "stdio:$DEV" -find / -maxdepth 1 2> /dev/null) ||
     fail "cannot read the ISO image on $DEV"
-  case $'\n'${root//\'/}$'\n' in
-    *$'\n/live\n'*) SYSTEM=Debian OPTION=persistence ;;
+  root=$'\n'${root//\'/}$'\n'
+  if [[ $root == *$'\n/casper\n'* && $root == *$'\n/live\n'* ]]; then
+    # Mint 21.3 and LMDE 6: one is a link to the other, and the menu tells which starts
+    boot_menu /boot/grub/grub.cfg || fail "$unread"
+    case $(grep -oE 'boot=(casper|live)' "$WORK/menu" | sort -u) in
+      boot=casper) root=$'\n/casper\n' ;;
+      boot=live) root=$'\n/live\n' ;;
+      *) root="" ;;
+    esac
+  fi
+  case $root in
     *$'\n/casper\n'*) SYSTEM=Ubuntu OPTION=persistent LABEL=writable ;;
+    *$'\n/live\n'*) SYSTEM=Debian OPTION=persistence ;;
     *$'\n/arch\n'*) SYSTEM=Arch OPTION=cow_label=persistence ;;
     *$'\n/LiveOS\n'*)
-      boot_menu || fail "cannot read the menu of the ISO image on $DEV"
+      boot_menu /boot/grub2/grub.cfg /EFI/BOOT/grub.cfg || fail "$unread" # AlmaLinux 9 has the second
       if grep -q 'rd\.live\.overlay\.persistent' "$WORK/menu"; then
         fail "$DEV holds an openSUSE: it makes its own partition when it is started, and needs nothing"
-      elif grep -q 'rd\.live\.image' "$WORK/menu"; then # not Artix, which has the directory too
+      elif grep -q 'rd\.live\.image' "$WORK/menu"; then # not Leap 16's installer, which has the directory too
         SYSTEM=Fedora OPTION=rd.live.overlay=LABEL=live-overlay:/overlay LABEL=live-overlay
+        ! grep -q 'rd\.live\.check' "$WORK/menu" || TESTED=yes
       fi
       ;;
     *$'\n/nix-store.squashfs\n'*)
@@ -175,12 +187,12 @@ inspect_image() {
   [[ -n $SYSTEM ]] || fail "the ISO image on $DEV is of no live system that $PROG knows (see --help)"
 }
 
-# boot_menu: puts GRUB's menu in $WORK/menu. AlmaLinux 9 has only the second. Read as text, never
+# boot_menu FILE...: puts GRUB's menu, the first of these that is there, in $WORK/menu. Read as text, never
 # extracted: that would make the links and directories of the stick, which can be anyone's, as root. One
-# past 1 MiB, which no menu is, breaks the pipe and so is refused.
+# much longer than 1 MiB, which no menu is, breaks the pipe and so is refused.
 boot_menu() {
   local menu
-  for menu in /boot/grub2/grub.cfg /EFI/BOOT/grub.cfg; do
+  for menu; do
     xorriso -no_rc -report_about FAILURE -osirrox on -indev "stdio:$DEV" -concat append - "$menu" -- 2> /dev/null |
       head -c 1M > "$WORK/menu" && return
   done
@@ -213,6 +225,8 @@ inspect_table() {
   {
     read -r TABLE
     while read -r node start size; do
+      # Beyond what Bash counts, a size would become one that hides the partition
+      ((${#start} < 16 && ${#size} < 16)) || fail "the partition table of $DEV makes no sense"
       rc=0
       label=$(blkid -p -O $((start * 512)) -S $((size * 512)) -s LABEL -o value -- "$DEV") || rc=$?
       ((rc == 0 || rc == 2)) || fail "cannot tell what is in $node" # 2: nothing that it knows
@@ -256,7 +270,7 @@ confirm() {
   echo "A partition of $((SIZE / MIB)) MiB will be made in the space after the image, and formatted as ext4."
   echo "It keeps $KEPT, if you add an option at every start: $PROG shows it at the end."
   echo "What is on the disk stays."
-  [[ $LABEL != live-overlay ]] || echo "The test of the medium that its menu offers will fail from then on, and stop the start."
+  [[ -z $TESTED ]] || echo "The test of the medium that its menu offers will fail from then on, and stop the start."
   # Not stdin, so that a pipe cannot answer. Only opening it tells whether there is a terminal.
   { : < /dev/tty; } 2> /dev/null || fail "there is no terminal to ask on"
   read -rp "Type 'yes' to continue: " answer < /dev/tty || true
@@ -306,8 +320,21 @@ format() {
   # orphan_file: the e2fsck of Debian 11 refuses it. By the descriptor that locks the disk: if it was
   # pulled out, mkfs would make a file of the name in /dev.
   mkfs.ext4 -F -m 0 -O ^orphan_file -L "$LABEL" -d "$WORK/root" \
-    -E "offset=$((START * 512)),nodiscard,lazy_itable_init=0,no_copy_xattrs,root_perms=0755" \
+    -E "offset=$((START * 512)),nodiscard,no_copy_xattrs,root_perms=0755" \
     /proc/self/fd/3 "$((SIZE / 2))k" || fail "cannot format the free space of $DEV: its partitions are as they were"
+  [[ $SYSTEM != Fedora ]] || label_overlay
+}
+
+# label_overlay: gives the overlay the SELinux context of /, which the system takes from it, as Fedora's
+# livecd-iso-to-disk does. Without one, the policy of Rocky 9 stops its own services. debugfs writes it
+# whatever SELinux does here, and exits 0 even if it fails.
+label_overlay() {
+  local dir context=system_u:object_r:root_t:s0 fs="/proc/self/fd/3?offset=$((START * 512))"
+  for dir in /overlay /ovlwork; do
+    debugfs -w -R "ea_set $dir security.selinux $context" "$fs" &> /dev/null || true
+    [[ $(debugfs -R "ea_get $dir security.selinux" "$fs" 2> /dev/null) == *"\"$context\""* ]] ||
+      fail "cannot label the file system on $DEV for SELinux: its partitions are as they were"
+  done
 }
 
 # add_partition: not interrupted. In a GPT's protective MBR, sfdisk empties the entries after the first.
@@ -348,7 +375,7 @@ In the menu of the stick, choose the entry that starts the system, and add it at
 
 The keys are likely to be those of a US keyboard.
 EOF
-  [[ $LABEL != live-overlay ]] ||
+  [[ -z $TESTED ]] ||
     echo "Not on the entry that tests the medium first: that test fails now, and stops the start."
   echo "Eject $DEV before you pull it out."
 }
