@@ -20,7 +20,7 @@ Nothing in the build sees one: ShellCheck does not look commands up, and the scr
 on the machine that lacks the command. Behind a `2> /dev/null` it fails without a word: check those
 twice. The suites that run the installed commands find what they reach.
 
-`bin2chd`, `compressman`, `clean-caches` and the extractors keep the caller's `PATH` behind
+`bin2chd`, `compressman` and the extractors keep the caller's `PATH` behind
 their own. So does `typreview`: Zathura opens a document's links with the user's `xdg-open` and
 browser.
 

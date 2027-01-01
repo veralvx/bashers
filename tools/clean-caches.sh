@@ -1,328 +1,342 @@
 #!/usr/bin/env bash
-# clean-caches.sh -- find and remove cache directories under a starting point.
 #
-#     clean-caches.sh ~/code                     # dry run is NOT the default
-#     clean-caches.sh -n ~/code                  # show what would go
-#     clean-caches.sh --paths node_modules ~/code
-#
-# IT DELETES BY EVIDENCE, NOT BY NAME. A directory qualifies when it holds a
-# CACHEDIR.TAG whose first 43 bytes are the Cache Directory Tagging
-# Specification's signature. The spec is explicit about why the signature is
-# there: "to avoid the chance of an unrelated file named CACHEDIR.TAG being
-# mistakenly interpreted as a cache directory tag".
-#
-# That reasoning is load-bearing for a DELETER in a way it is not for a backup
-# tool. `target` is a Rust build directory and also an ordinary word for a
-# folder of things you are aiming at; `cache`, `build` and `dist` are worse.
-# Cargo, fontconfig, Mozilla and a growing list write the tag; when a directory
-# carries it, its own creator has said it is regenerable.
-#
-# --paths ADDS NAME MATCHING, and is deliberately opt-in. node_modules carries
-# no tag and never will, so there has to be a way to say so -- but saying it is
-# a decision the operator makes per invocation, not a default this script
-# applies to a home directory it has never seen.
-#
-# tools/rsync-backup.sh is the sibling this borrows from: same flag shapes,
-# same signal handling, same refusal to act on a guess.
+# clean-caches — remove cache directories, found by their CACHEDIR.TAG. Why it decides as it does:
+# docs/tools.md.
+
 set -euo pipefail
+unset TMOUT # it limits each read, and so how long find can take to the next tag
 
-PROGRAM=${0##*/}
-readonly CACHEDIR_SIGNATURE='Signature: 8a477f597d28d172789f06886806bc55'
+PROG=${0##*/}
+# The first 43 bytes of a tag: https://bford.info/cachedir/
+SIGNATURE="Signature: 8a477f597d28d172789f06886806bc55"
 
-warn() { printf '%s: warning: %s\n' "$PROGRAM" "$*" >&2; }
-note() { printf '%s\n' "$*"; }
-die() {
-  printf '%s: error: %s\n' "$PROGRAM" "$*" >&2
-  exit 2
-}
+DRY_RUN=0
+QUIET=0
+NAMES=()
+ROOTS=()
+declare -A IS_ROOT
+ONE_FS=0
+
+FOUND=()           # each with a / at its end
+declare -A NAMED   # those found by --name
+declare -A HELD    # what is not to be removed, and why
+declare -A MOUNTED # where something is
+HOMES=()
+TARGETS=()
+REMOVED=0 KEPT=0 FAILED=0
+UNREAD=0  # something could not be read
+SIGNAL="" # that came during the removals
 
 usage() {
-  # Found by shape: once wrapped, the file opens with `set -o` lines.
-  awk '/^#!/ { next } /^#/ { found = 1; sub(/^# ?/, ""); print; next } found { exit }' "$0"
-  cat << 'EOF'
+  cat << EOF
+$PROG — remove cache directories, found by their CACHEDIR.TAG
 
-  -n, --dry-run          list what would be removed and remove nothing.
-  -p, --paths NAME       also treat a directory with this exact NAME as a
-                         cache, tag or no tag. Repeatable. Matched against the
-                         directory's own name, never a path fragment.
-  -x, --one-file-system  do not descend into other mounted filesystems.
-  -q, --quiet            print only the summary.
-  -h, --help             this text.
+Usage: $PROG [options] DIR...
 
-Exit status: 0 finished; 1 something could not be read or removed; 2 rejected
-before anything was touched.
+Searches each DIR, and removes every directory that is tagged as a cache, the DIR itself included, with
+all that is in it. It does not ask: try it with --dry-run.
+
+Options:
+  -n, --dry-run          list what would be removed, and remove nothing
+      --name NAME        remove the directories of this name too, tagged or not: node_modules, .venv.
+                         The whole name, and no pattern. Can be repeated
+  -x, --one-file-system  leave out what is mounted in a DIR
+  -q, --quiet            print only the summary, and errors
+  -h, --help             show this help
+
+  The NAME can follow its option after an '=' too.
+
+A tag says that a directory can be left out of backups, which for some is not that it can be lost:
+  - Environments (virtualenv, uv, pixi) and what direnv, kas, Meltano and pipx tag are kept: they can hold
+    what was installed or changed by hand, or a database. --name removes them, and so does a cache around
+    them.
+  - One that somebody tagged by hand is removed as any other.
+
+It never removes a directory that something is mounted in, nor one that holds your home directory, and
+does not search those of the system, such as /usr and /etc. Do not run it as root where others can write:
+they could tag any directory.
+
+Ctrl-C stops it. What a cache still holds then keeps its tag, so the next run finds it.
+
+Exit status: 0 for success, also if there was nothing to remove; 1 if something could not be read or
+removed; 2 for a mistake in the options, or a DIR that is refused: then nothing was removed; 130 after
+Ctrl-C, 143 after a SIGTERM.
 EOF
-  exit 0
 }
 
-# CANCELLING STOPS THE RUN. Same shape as rsync-backup's handler and for the
-# same reason: without it, SIGINT reaches only whatever `rm` is executing, that
-# one dies, and the loop cheerfully continues to the next directory -- so the
-# operator has to interrupt once per remaining cache while deletions carry on.
-interrupted=0
-signal_number=0
-on_signal() {
-  signal_number=$1
-  interrupted=1
-  note ""
-  warn "interrupted by SIG$2 -- removing nothing further"
+err() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+die() {
+  err "$*"
+  echo "Try '$PROG --help' for usage." >&2
+  exit 2
+} # usage error
+fail() {
+  err "$*"
+  exit 1
 }
-trap 'on_signal 2 INT' INT
-trap 'on_signal 15 TERM' TERM
-trap 'on_signal 1 HUP' HUP
+say() { ((QUIET)) || printf '%s  %q%s\n' "$@"; } # say WHAT PATH WHY
 
-dry_run=0
-quiet=0
-one_fs=0
-declare -a NAMES=()
-declare -a ROOTS=()
+# ---------- options ----------
 
-add_name() {
-  local n=$1
-  [ -n "$n" ] || die "--paths was given an empty value"
-  # A NAME, NOT A PATTERN OR A PATH. Accepting `*` or `/` here would turn a
-  # typo into a much larger deletion than the operator pictured, and there is
-  # no case where "delete every directory matching this glob" is safer than
-  # naming them.
-  case "$n" in
-    */* | *'*'* | *'?'* | *'['*) die "--paths takes a directory NAME, not a path or pattern: '$n'" ;;
-    . | ..) die "--paths cannot be '$n'" ;;
-  esac
-  NAMES+=("$n")
-}
-
-while [ $# -gt 0 ]; do
-  case "$1" in
-    *=*)
-      case "$1" in
-        -p=* | --paths=*)
-          add_name "${1#*=}"
-          shift
-          continue
-          ;;
-        -*)
-          key=${1%%=*}
-          val=${1#*=}
-          shift
-          set -- "$key" "$val" "$@"
-          continue
-          ;;
-      esac
-      ;;
-  esac
-  case "$1" in
-    -h | --help) usage ;;
-    -n | --dry-run)
-      dry_run=1
-      shift
-      ;;
-    -q | --quiet)
-      quiet=1
-      shift
-      ;;
-    -x | --one-file-system)
-      one_fs=1
-      shift
-      ;;
-    -p | --paths)
-      [ $# -ge 2 ] || die "$1 needs a value"
-      # Taking `-n` for the name would turn a dry run into a real one.
-      case "$2" in
-        -*) die "$1 needs a value, not the option '$2'; for a directory of that name: $1=$2" ;;
-      esac
-      add_name "$2"
-      shift 2
-      ;;
-    --)
-      shift
-      while [ $# -gt 0 ]; do
-        ROOTS+=("$1")
+parse_args() {
+  while (($# > 0)); do
+    case $1 in
+      --name)
+        [[ ${2-} != -* ]] || die "option '$1' was given '$2', which looks like another option: for a directory of that name, $1=$2"
+        add_name "${2-}"
         shift
-      done
-      ;;
-    -*) die "unknown option: $1  (try --help)" ;;
-    *)
-      ROOTS+=("$1")
-      shift
-      ;;
-  esac
-done
-
-[ "${#ROOTS[@]}" -gt 0 ] || die "give at least one directory to search  (try --help)"
-
-command -v find > /dev/null 2>&1 || die "find is not on PATH"
-
-# EVERY ROOT IS CHECKED BEFORE ANY IS TOUCHED, so a typo in the third argument
-# does not surface after the first two have been emptied.
-declare -a CHECKED=()
-for root in "${ROOTS[@]}"; do
-  [ -e "$root" ] || die "no such path: $root"
-  [ -d "$root" ] || die "not a directory: $root"
-  # $(...) drops it, and the directory cleaned would be another. readlink adds one.
-  [[ $(
-    readlink -m -- "$root"
-    printf x
-  ) != *$'\n\nx' ]] || die "a name that ends in a newline is not supported: $root"
-  resolved=$(readlink -m -- "$root") || die "cannot resolve: $root"
-
-  # THE REFUSALS. Each of these is a path where a recursive delete is a
-  # different kind of event from the one the operator intended.
-  case "$resolved" in
-    / | /nix | /nix/store | /boot | /etc | /usr | /var | /bin | /sbin | /lib | /lib64 | /dev | /proc | /sys | /run)
-      die "refusing to search $resolved -- that is a system root, not a place caches are cleaned from"
-      ;;
-  esac
-  # /nix/store is immutable and its contents are not this script's to judge;
-  # anything under it is refused for the same reason.
-  case "$resolved" in
-    /nix/store/*) die "refusing to search inside /nix/store" ;;
-  esac
-  CHECKED+=("$resolved")
-done
-
-find_args=()
-rm_args=(-rf)
-if [ "$one_fs" -eq 1 ]; then
-  find_args+=(-xdev)
-  # find prints a mount point without entering it, and rm would empty it, or one
-  # inside a cache; --preserve-root=all covers the first.
-  rm_args+=(--one-file-system --preserve-root=all)
-fi
-
-# TAGGED DIRECTORIES, FOUND BY THEIR TAG. -print0 throughout, because a cache
-# path containing a newline is not hypothetical on a machine that has ever
-# unpacked a hostile archive.
-unread=0
-tagged=()
-while IFS= read -r -d '' tag; do
-  [ "$(head -c 43 -- "$tag" 2> /dev/null)" = "$CACHEDIR_SIGNATURE" ] || continue
-  tagged+=("${tag%/CACHEDIR.TAG}")
-done < <(find "${CHECKED[@]}" ${find_args[@]+"${find_args[@]}"} -type f -name CACHEDIR.TAG -print0)
-wait "$!" || unread=1 # find has said what
-
-# NAMED DIRECTORIES, if any were asked for. -prune stops the walk descending
-# INTO a match: a node_modules inside a node_modules is already going with its
-# parent, and listing both would report a count nobody can reconcile.
-named=()
-if [ "${#NAMES[@]}" -gt 0 ]; then
-  name_args=()
-  for n in "${NAMES[@]}"; do
-    [ "${#name_args[@]}" -eq 0 ] || name_args+=(-o)
-    name_args+=(-name "$n")
-  done
-  while IFS= read -r -d '' d; do
-    named+=("$d")
-  done < <(find "${CHECKED[@]}" ${find_args[@]+"${find_args[@]}"} -type d \( "${name_args[@]}" \) -prune -print0 2> /dev/null)
-  # What it could not read, the first search has said: they walk the same trees.
-fi
-
-# DEDUPLICATED, because a directory can be both tagged and named, and removing
-# it twice would report a failure on the second attempt.
-declare -A seen=()
-declare -a candidates=()
-for d in ${tagged[@]+"${tagged[@]}"} ${named[@]+"${named[@]}"}; do
-  [ -n "${seen[$d]:-}" ] && continue
-  seen[$d]=1
-  candidates+=("$d")
-done
-
-# NESTED TARGETS ARE DROPPED, and this was a real disagreement between the two
-# modes rather than a tidiness question. A --paths name can match INSIDE a
-# tagged directory -- a node_modules within a Cargo target, say. Both were
-# selected, so the dry run promised two removals while the real run reported
-# one: the parent takes the child with it, and the loop's [ -d ] re-check
-# quietly skips the child. A dry run that overstates what will happen is worse
-# than no dry run, because it is the output someone approves before the real
-# one.
-#
-# COMPARED AGAINST EVERY KEPT PARENT, not merely the last one -- which the
-# first version of this did, and got wrong. Sorting does put a parent before
-# its children, but not necessarily ADJACENT to them: with /a/cache,
-# /a/cache-old and /a/cache/inner, a C-locale sort orders cache, cache-old,
-# cache/inner, so by the time cache/inner is examined the last kept entry is
-# cache-old and the child survives the check. Caught by a fixture with siblings
-# sharing a prefix; a single-parent comparison passes the obvious test and
-# fails that one.
-#
-# The trailing slash in the pattern is what keeps /a/cache from swallowing
-# /a/cache-old: the match must land on a path boundary, not mid-name.
-# BOTH CONSTRUCTS BELOW ARE AVAILABLE HERE, checked rather than assumed, since
-# this ships as a writeShellApplication rather than as a script someone runs
-# with whatever shell they have: `mapfile -d` needs bash 4.4 and the packaged
-# runtimeShell is bash 5.3, and `sort -z` is a GNU extension present in the
-# coreutils that nix/packages.nix declares in runtimeInputs.
-#
-# NUL-DELIMITED THROUGH THE SORT, and this replaced a `printf '%s\n' ... |
-# sort` that was correct-looking and wrong. A directory name may contain a
-# NEWLINE -- rare, but this is a deleter, and the walk above is -print0
-# precisely because such a path is possible. Feeding those paths through a
-# newline-delimited sort SPLIT one entry into two: the fixture produced a bare
-# "line", a relative path that nothing above validated. Verified before and
-# after with a directory literally named new\nline.
-sorted=()
-if [ "${#candidates[@]}" -gt 0 ]; then # printf prints one empty name for none
-  mapfile -d '' -t sorted < <(printf '%s\0' "${candidates[@]}" | LC_ALL=C sort -z)
-fi
-targets=()
-nested=0
-for d in ${sorted[@]+"${sorted[@]}"}; do
-  inside=0
-  for parent in ${targets[@]+"${targets[@]}"}; do
-    case "$d" in
-      "$parent"/*)
-        inside=1
+        ;;
+      --name=*) add_name "${1#*=}" ;;
+      -n | --dry-run) DRY_RUN=1 ;;
+      -x | --one-file-system) ONE_FS=1 ;;
+      -q | --quiet) QUIET=1 ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      --)
+        shift
         break
         ;;
+      -*) die "unknown option: $1" ;;
+      *) add_root "$1" ;;
     esac
+    shift
   done
-  if [ "$inside" -eq 1 ]; then
-    nested=$((nested + 1))
-    continue
-  fi
-  targets+=("$d")
-done
+  while (($# > 0)); do
+    add_root "$1"
+    shift
+  done
+  ((${#ROOTS[@]})) || die "no directory given"
+}
 
-if [ "${#targets[@]}" -eq 0 ] && [ "$interrupted" -eq 0 ]; then
-  note "no cache directories found under: ${CHECKED[*]}"
-  exit "$unread"
-fi
+add_name() {
+  [[ -n $1 ]] || die "option '--name' requires a value"
+  # find takes a pattern: \ is part of one too
+  [[ $1 != *[/*?[\\]* && $1 != @(.|..) ]] || die "--name takes the name of a directory, not a path or a pattern: '$1'"
+  NAMES+=("$1")
+}
 
-removed=0
-failed=0
-for d in "${targets[@]}"; do
-  [ "$interrupted" -eq 1 ] && break
-  # RE-CHECKED AT REMOVAL TIME. The walk and the delete are separate moments,
-  # and a parent going first can take a child with it -- removing an absent
-  # directory is not a failure worth reporting.
-  [ -d "$d" ] || continue
-  # PRINTED WITH %q, so a path is one line and an unusual one is visible as
-  # such. A directory name may contain a newline; printed raw it wraps and the
-  # tail looks like a second, shorter target -- on a dry run, that is a preview
-  # someone approves believing it says something it does not. %q escapes it
-  # instead, and leaves ordinary paths untouched.
-  if [ "$dry_run" -eq 1 ]; then
-    [ "$quiet" -eq 1 ] || printf 'would remove  %q\n' "$d"
-    removed=$((removed + 1))
-    continue
+add_root() {
+  local dir
+  resolve dir "$1" && [[ -d $dir ]] || die "no such directory: '$1'"
+  case $dir/ in
+    /usr/local/* | /usr/src/*) ;;
+    // | /run/ | /var/ | /bin/* | /boot/* | /dev/* | /efi/* | /etc/* | /gnu/* | /lib/* | /lib32/* | /lib64/* | \
+      /libx32/* | /nix/* | /ostree/* | /proc/* | /sbin/* | /sys/* | /sysroot/* | /usr/*) die "refusing to search $dir: it is the system's" ;;
+  esac
+  ROOTS+=("$dir")
+  IS_ROOT[$dir]=1
+}
+
+# resolve VARIABLE PATH: sets it to the path without links, whatever its name ends in; fails if there is none.
+resolve() { IFS= read -rd '' "$1" < <(readlink -ez -- "$2"); }
+
+# ---------- what to remove ----------
+
+# Each list below ends with a mark that says how the command that made it ended. `wait "$!"` is to say that
+# too, but Bash 5.3 at times knows no such process, if that one was fast.
+
+# Sets HOMES: the caller's, and that of who ran sudo, which sets no $SUDO_HOME before 1.9.17.
+find_homes() {
+  local home sudo_home=""
+  [[ -z ${SUDO_USER-} ]] || IFS=: read -r _ _ _ _ _ sudo_home _ < <(getent passwd "$SUDO_USER") || true
+  for home in "${HOME-}" "$sudo_home"; do
+    [[ -n $home ]] || continue
+    # -m, as the way to it can be one that the caller may not go
+    IFS= read -rd '' home < <(readlink -mz -- "$home")
+    hold "$home" "it holds a home directory"
+    [[ ! -d $home ]] || HOMES+=("$home")
+  done
+}
+
+# find_caches: prints each tag (t), directory of a NAME (n, and its depth) and home directory (h). That one is
+# known by its inode too: rm could reach it by another path, as through a bind mount.
+find_caches() {
+  local home name options=(-ignore_readdir_race) tests=() status=0
+  ((ONE_FS == 0)) || options+=(-xdev)
+  for home in "${HOMES[@]}"; do tests+=(-type d -samefile "$home" -printf 'h%p\0' ','); done
+  for name in "${NAMES[@]}"; do tests+=(-type d -name "$name" -printf 'n%d%p\0' ','); done
+  find "${ROOTS[@]}" "${options[@]}" "${tests[@]}" -type f -name CACHEDIR.TAG -printf 't%p\0' || status=$?
+  printf 'end%d\0' "$status"
+}
+
+# hold PATH WHY: it is not to be removed, nor is any directory that it is in.
+hold() {
+  local path=$1
+  while [[ -n $path ]]; do
+    HELD[$path]=$2
+    path=${path%/*}
+  done
+}
+
+search() {
+  local found="" path
+  while IFS= read -rd '' found && [[ $found != end* ]]; do
+    path=/${found#*/}
+    case $found in
+      h*) hold "$path" "it holds a home directory" ;;
+      n0*) ;; # a DIR is not removed for its own name
+      n*)
+        NAMED[$path]=1
+        FOUND+=("$path/")
+        ;;
+      *) FOUND+=("${path%CACHEDIR.TAG}") ;;
+    esac
+  done < <(find_caches)
+  case $found in
+    end0) ;;
+    end1) UNREAD=1 ;;                   # find has said what
+    *) fail "the search did not end" ;; # so what it did not print can be a home directory
+  esac
+}
+
+# After the search, which can itself mount something.
+hold_mounts() {
+  local mount=""
+  while IFS= read -r mount && [[ $mount != ok ]]; do
+    printf -v mount %b "$mount" # blanks are \x20
+    MOUNTED[$mount]=1
+    hold "$mount" "something is mounted in it"
+  done < <(findmnt -rno TARGET && echo ok)
+  [[ $mount == ok ]] || fail "cannot list what is mounted"
+}
+
+# choose: sets TARGETS. In byte order, and with a / at their end, what is in a directory comes right after it:
+# so the last one chosen is the only one that can hold the next.
+choose() {
+  local dir last="" sorted
+  mapfile -d '' -t sorted < <(printf '%s\0' "${FOUND[@]}" | LC_ALL=C sort -zu && printf 'ok\0')
+  [[ ${sorted[*]: -1} == ok ]] || fail "cannot sort what was found"
+  unset 'sorted[-1]'
+  for dir in "${sorted[@]}"; do
+    [[ -z $last || $dir != "$last"* ]] || continue
+    ! elsewhere "${dir%/}" || continue
+    wanted "${dir%/}" || continue
+    last=$dir
+    TARGETS+=("${dir%/}")
+  done
+}
+
+# elsewhere PATH: -x leaves it out, as it is on what is mounted below its DIR. find -xdev does not see a
+# bind mount of the same file system.
+elsewhere() {
+  local path=$1
+  ((ONE_FS)) || return
+  until [[ -n ${IS_ROOT[$path]-} ]]; do
+    [[ -z ${MOUNTED[$path]-} ]] || return 0
+    path=${path%/*}
+  done
+  return 1
+}
+
+# wanted PATH: it is a cache, or was named, and can go.
+wanted() {
+  [[ -n ${NAMED[$1]-} ]] || is_cache "$1" || return
+  [[ -n ${HELD[$1]-} ]] || return 0
+  err "not removed: $(printf %q "$1"): ${HELD[$1]}"
+  FAILED=$((FAILED + 1))
+  return 1
+}
+
+# gone DIR: its program removed it meanwhile. One whose path is longer than PATH_MAX only looks so.
+gone() {
+  local LC_ALL=C # for bytes
+  [[ ! -d $1 ]] && ((${#1} < 4096))
+}
+
+is_cache() {
+  local text why=""
+  # -n, as -N leaves NULs out, and would take a wrong signature
+  # -v: an error leaves $text unset, and the end of the file does not
+  # No `if !`: Bash does not invert a redirection that fails
+  { IFS= read -r -d '' -n 1000 text || [[ -v text ]]; } 2> /dev/null < "$1/CACHEDIR.TAG" || {
+    ! gone "$1" || return
+    err "cannot read $(printf %q "$1/CACHEDIR.TAG")"
+    UNREAD=1
+    return 1
+  }
+  [[ $text == "$SIGNATURE"* ]] || return
+  if [[ -e $1/pyvenv.cfg ]]; then
+    why="a Python environment"
+  elif [[ -d $1/conda-meta ]]; then
+    why="a conda environment"
+  elif [[ $text =~ "created by "(direnv|kas|Meltano|pipx) ]]; then
+    why="tagged by ${BASH_REMATCH[1]}, for which it is more than a cache"
   fi
-  if rm "${rm_args[@]}" -- "$d"; then
-    [ "$quiet" -eq 1 ] || printf 'removed  %q\n' "$d"
-    removed=$((removed + 1))
+  [[ -n $why ]] || return 0
+  say kept "$1" ": $why"
+  KEPT=$((KEPT + 1))
+  return 1
+}
+
+# ---------- the removals ----------
+
+# remove DIR: its tag last, so that what is left of one that could not be removed is found again.
+remove() {
+  local tag=""
+  [[ ! -f $1/CACHEDIR.TAG ]] || IFS= read -rd '' tag 2> /dev/null < "$1/CACHEDIR.TAG" || true
+  # The long options are for what was mounted in it since the search, if it is another file system
+  find "$1" -mindepth 1 -maxdepth 1 ! \( -type f -name CACHEDIR.TAG \) \
+    -exec rm -rf --one-file-system --preserve-root=all -- {} + || return
+  rm -f -- "$1/CACHEDIR.TAG" && rmdir -- "$1" && return
+  # Something writes in it, as a build does, or the directory that it is in is read-only
+  [[ -z $tag || ! -d $1 || -e $1/CACHEDIR.TAG ]] || printf %s "$tag" > "$1/CACHEDIR.TAG"
+  return 1
+}
+
+remove_all() {
+  local dir signal
+  # Ctrl-C reaches rm too. Any other signal waits for the one that is being removed: Bash would end at
+  # once, and leave rm running.
+  for signal in HUP INT TERM; do
+    # shellcheck disable=SC2064  # $signal is this one's now
+    ((DRY_RUN)) || trap "SIGNAL=$signal" "$signal"
+  done
+  for dir in "${TARGETS[@]}"; do
+    [[ -z $SIGNAL ]] || break
+    [[ -d $dir ]] || continue # it went meanwhile
+    if ((DRY_RUN)); then
+      say "would remove" "$dir" ""
+    elif remove "$dir"; then
+      say removed "$dir" ""
+    else
+      [[ -n $SIGNAL ]] || err "could not remove $(printf %q "$dir")"
+      FAILED=$((FAILED + 1))
+      continue
+    fi
+    REMOVED=$((REMOVED + 1))
+  done
+  [[ -z $SIGNAL ]] || interrupted
+}
+
+# The signal again, so that the caller sees what ended the script: a loop in a shell goes on after a
+# Ctrl-C if its command only exits.
+interrupted() {
+  err "interrupted: $REMOVED of ${#TARGETS[@]} removed"
+  trap - "$SIGNAL"
+  kill -s "$SIGNAL" "$$"
+  exit $((128 + $(kill -l "$SIGNAL"))) # the first process of a container does not die of it
+}
+
+main() {
+  local removed=removed
+  parse_args "$@"
+  find_homes
+  cd / # find fails if it cannot return to where it was started, as in the directory of another user
+  search
+  if ((${#FOUND[@]})); then
+    hold_mounts
+    choose
+    remove_all
+  fi
+  ((DRY_RUN == 0)) || removed="would be removed"
+  if ((REMOVED + KEPT + FAILED + UNREAD == 0)); then
+    echo "no cache directories found"
   else
-    warn "could not remove: $(printf '%q' "$d")"
-    failed=$((failed + 1))
+    echo "$REMOVED $removed, $KEPT kept, $FAILED failed"
   fi
-done
+  ((FAILED + UNREAD == 0))
+}
 
-if [ "$interrupted" -eq 1 ]; then
-  note "interrupted -- $removed of ${#targets[@]} handled"
-  exit $((128 + signal_number))
-fi
-
-if [ "$dry_run" -eq 1 ]; then
-  note "dry run: $removed cache director$([ "$removed" -eq 1 ] && printf 'y' || printf 'ies') would be removed"
-else
-  note "$removed removed, $failed failed"
-fi
-
-[ "$failed" -eq 0 ] && [ "$unread" -eq 0 ] || exit 1
+main "$@"

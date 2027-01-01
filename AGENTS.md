@@ -45,7 +45,7 @@ A finding is fixed, or ignored on its line with the reason: `# shellcheck disabl
 
 A comment says what the code cannot: why it is so, the source it follows, the constraint it keeps.
 Make it concise and precise, and never restate the code. A change that falsifies a comment rewrites
-it. `clean-caches`, `compressman` and `bin2chd` print their header as their help: it is the manual.
+it. `compressman` and `bin2chd` print their header as their help: it is the manual.
 
 ## 6. Commits
 

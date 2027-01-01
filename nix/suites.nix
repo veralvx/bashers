@@ -16,7 +16,8 @@ in
 {
   bin2chd = raw "bin2chd";
   cargo-hash = raw "cargo-hash";
-  clean-caches = installed [ "clean-caches" ];
+  # and what the script itself needs, for the cases that stub a program
+  clean-caches = with' tools.clean-caches.runtimeInputs (installed [ "clean-caches" ]);
   # and what the script itself needs, for the cases that stub a program
   compresspdf =
     with' (tools.compresspdf.runtimeInputs ++ [ pkgs.poppler-utils ]) # pdftotext pdfinfo pdfimages
