@@ -13,9 +13,13 @@ echo 1 > src/a && ln src/a src/hard && ln -s a src/soft && echo gone > src/old/f
 touch -d '2001-01-01 00:00:01.123456789' src/a # FAT has even seconds only, and NTFS units of 100 ns
 chown -R "$me" src home
 
-# Else udev can be reading the partitions of the suite before, the kernel keeps them, and mkfs refuses. It
-# takes this lock too: https://systemd.io/BLOCK_DEVICE_LOCKING/
-wipe() { udevadm settle && wipefs --lock -qaf "$disk"; }
+# The suite before leaves partitions, and mkfs refuses a disk while the kernel has them: wipefs -f does not
+# have it read the table again. udev, which would in time, takes this lock too:
+# https://systemd.io/BLOCK_DEVICE_LOCKING/
+wipe() {
+  udevadm settle
+  flock "$disk" bash -ec 'wipefs -qaf "$1"; blockdev --rereadpt "$1"' - "$disk"
+}
 
 # on TYPE OPTIONS MAKE...: as an ordinary user, to a disk that holds it, mounted with OPTIONS
 on() {
