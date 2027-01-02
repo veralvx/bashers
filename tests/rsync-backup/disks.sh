@@ -13,12 +13,16 @@ echo 1 > src/a && ln src/a src/hard && ln -s a src/soft && echo gone > src/old/f
 touch -d '2001-01-01 00:00:01.123456789' src/a # FAT has even seconds only, and NTFS units of 100 ns
 chown -R "$me" src home
 
+# Else udev can be reading the partitions of the suite before, the kernel keeps them, and mkfs refuses. It
+# takes this lock too: https://systemd.io/BLOCK_DEVICE_LOCKING/
+wipe() { udevadm settle && wipefs --lock -qaf "$disk"; }
+
 # on TYPE OPTIONS MAKE...: as an ordinary user, to a disk that holds it, mounted with OPTIONS
 on() {
   local type=$1 options=$2
   shift 2
   echo "$type"
-  wipefs -qaf "$disk"
+  wipe
   "$@" "$disk" > /dev/null
   udevadm trigger --settle "$disk"
   mount -t "$type" -o "$options" "$disk" stick
@@ -94,7 +98,7 @@ check "has the modes" test "$(stat -c %a stick/backup/src/old)" = 750
 umount stick
 
 # The same directory by way of another mount of the disk, and a subvolume in a source
-wipefs -qaf "$disk"
+wipe
 mkfs.btrfs -q -f "$disk"
 udevadm trigger --settle "$disk"
 mount -t btrfs "$disk" stick
