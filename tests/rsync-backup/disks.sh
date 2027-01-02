@@ -18,6 +18,7 @@ chown -R "$me" src home
 # https://systemd.io/BLOCK_DEVICE_LOCKING/
 wipe() {
   udevadm settle
+  # shellcheck disable=SC2016  # the inner shell expands it
   flock "$disk" bash -ec 'wipefs -qaf "$1"; blockdev --rereadpt "$1"' - "$disk"
 }
 
