@@ -1,6 +1,6 @@
 # The flake's formatter (`nix fmt`), then its checks (nix/checks.nix): the suites against the built
-# tools, every command started, the format, the shell, the Python, the workflows and the local
-# links -- `just nix`, step by step. Every system is evaluated; x86_64 Linux alone is built, as
+# tools, every command started, the format, the shell, the Python, the Nix, the workflows and the
+# local links -- `just nix`, step by step. Every system is evaluated; x86_64 Linux alone is built, as
 # aarch64's Dolphin and ffmpeg would double each run. The lock as committed: a stale one fails
 # each step. flash and persist run on the disks of a virtual machine, in a job of their own: the
 # runners have KVM.

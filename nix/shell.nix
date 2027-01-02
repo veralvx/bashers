@@ -18,5 +18,7 @@ pkgs.mkShell {
     pkgs.cocogitto
     pkgs.git-cliff
     pkgs.nixfmt
+    pkgs.nixf-diagnose
+    pkgs.deadnix
   ];
 }
