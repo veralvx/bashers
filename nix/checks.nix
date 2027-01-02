@@ -1,6 +1,7 @@
 # The flake's checks: every suite (suites.nix), every command started with an empty environment,
 # the format (`nix fmt`'s verdict), the shell (`just shell-check`), the Python (`just
-# python-check`), the workflows (actionlint, zizmor) and the local links (lychee).
+# python-check`), the Nix (`just nix-check`), the workflows (actionlint, zizmor) and the local links
+# (lychee).
 { pkgs, tools }:
 let
   inherit (pkgs) lib;
@@ -98,6 +99,13 @@ lib.mapAttrs suite (import ./suites.nix { inherit pkgs tools; })
       pkgs.python3
     ]
   ) "just python-check";
+  nix = onCopy "nix" (
+    shellTools
+    ++ [
+      pkgs.nixf-diagnose
+      pkgs.deadnix
+    ]
+  ) "just nix-check";
   workflows = onCopy "workflows" (
     shellTools
     ++ [

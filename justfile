@@ -193,6 +193,25 @@ python-check:
     ruff format --check
     ty check --error-on-warning
 
+# nixf-diagnose and deadnix over every Nix file git does not ignore. -L leaves the unused names of
+# an argument set to nixf-diagnose, which reports them too. Without --fail, deadnix succeeds
+# whatever it finds.
+[doc("The Nix: nixf-diagnose, deadnix")]
+nix-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # a process substitution's failure goes unseen (set -e): outside a repository, ls-files' would
+    git rev-parse --is-inside-work-tree > /dev/null
+    files=()
+    while IFS= read -r -d '' file; do
+        if [ -f "$file" ]; then files+=("$file"); fi
+    done < <(git ls-files -z --cached --others --exclude-standard -- '*.nix')
+    if [ "${#files[@]}" -eq 0 ]; then exit 0; fi
+    failed=0
+    nixf-diagnose -- "${files[@]}" || failed=1
+    deadnix -L --fail -- "${files[@]}" || failed=1
+    exit "$failed"
+
 # actionlint runs shellcheck on each `run:` script too, when it is on PATH.
 [doc("The workflows linted (actionlint)")]
 actionlint:
@@ -257,11 +276,11 @@ nix:
 # `nix` last: the slowest. The flake sees git's files only: a new file is invisible to it until
 # `git add`ed.
 [doc("Every check but the virtual machine's, the flake's last")]
-checks: shell-check python-check actionlint zizmor (links "--offline") dprint-check cog nix
+checks: shell-check python-check nix-check actionlint zizmor (links "--offline") dprint-check cog nix
 
 # Opt-in, as every git hook is: a clone never installs one, so CI stays the gate.
 # `git config --unset core.hooksPath` turns them off again.
-[doc("Use .githooks: the shell, the Python, the workflows and dprint before a commit; Conventional Commits for the message and before a push")]
+[doc("Use .githooks: the shell, the Python, the Nix, the workflows and dprint before a commit; Conventional Commits for the message and before a push")]
 install-hooks:
     git config core.hooksPath .githooks
 

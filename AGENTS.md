@@ -35,9 +35,9 @@ docs/testing.md.
 
 Shell is formatted by shfmt (`.editorconfig` holds its style) and passes ShellCheck, a justfile's
 script recipe included. The Python is ruff's, with every rule on (`ruff.toml`), and ty's; the Nix
-nixfmt's; the justfile just's own; the Markdown and TOML dprint's. `just format` runs them all. The
-workflows pass actionlint and zizmor. The links resolve. Actions are pinned to a full commit SHA, the
-version in a comment, as Dependabot keeps them.
+nixfmt's, and passes nixf-diagnose and `deadnix -L`; the justfile just's own; the Markdown and TOML
+dprint's. `just format` runs them all. The workflows pass actionlint and zizmor. The links resolve.
+Actions are pinned to a full commit SHA, the version in a comment, as Dependabot keeps them.
 
 A finding is fixed, or ignored on its line with the reason: `# shellcheck disable=SC2016  # why`.
 

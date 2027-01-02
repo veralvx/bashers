@@ -6,9 +6,9 @@ Thank you for considering contributing to `bashers`!
 
 **[Nix](https://nixos.org/download/)** with its flakes. `nix develop` gives every other tool, at the
 versions `flake.lock` pins: just, jq, ShellCheck, shfmt, ruff, ty, actionlint, zizmor, lychee,
-dprint, cocogitto (`cog`), git-cliff and nixfmt. Only `just release` needs one more, `gh`, signed in.
-The suites run in Nix's sandbox, which brings what
-the tools need: the first run downloads some gigabytes, ffmpeg and Dolphin among them.
+dprint, cocogitto (`cog`), git-cliff, nixfmt, nixf-diagnose and deadnix. Only `just
+release` needs one more, `gh`, signed in. The suites run in Nix's sandbox, which brings what the tools
+need: the first run downloads some gigabytes, ffmpeg and Dolphin among them.
 
 ## Setup
 
@@ -19,9 +19,9 @@ the tools need: the first run downloads some gigabytes, ffmpeg and Dolphin among
 git clone https://github.com/<you>/bashers && cd bashers
 ```
 
-3. Optionally, `just install-hooks`: `.githooks/` then checks the shell, the Python, the workflows
-   and dprint before each commit, the message as a Conventional Commit, and every pushed commit's
-   message before a push. They need `nix develop`'s tools on `PATH`; `git config --unset
+3. Optionally, `just install-hooks`: `.githooks/` then checks the shell, the Python, the Nix, the
+   workflows and dprint before each commit, the message as a Conventional Commit, and every pushed
+   commit's message before a push. They need `nix develop`'s tools on `PATH`; `git config --unset
    core.hooksPath` turns them off.
 
 ## Development Workflow
@@ -40,6 +40,7 @@ just vm-test             # flash, persist and rsync-backup on real disks: after 
 just coverage            # the lines the suites run
 just shell-check         # shellcheck and shfmt, the justfile's recipes too
 just python-check        # ruff and ty
+just nix-check           # nixf-diagnose and deadnix
 just links [--offline]   # lychee over the files git tracks
 just format              # every formatter the checks hold the files to
 ```
